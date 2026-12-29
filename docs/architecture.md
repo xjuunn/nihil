@@ -177,11 +177,13 @@ interface ChatTransport {
   join(room: ChatRoom, handlers: ChatTransportHandlers): Promise<void>
   send(payload: ChatPayload): Promise<void>
   leave(): Promise<void>
+  getConnectionInfo?(): ChatConnectionInfo
 }
 ```
 
 - 端口面向 `ChatRoom` 而不是裸 `roomId`，后续人数、密码、房间类型直接由房间对象携带。
 - 成员变化通过 `onParticipantsChange` 传递完整 `Participant[]`，不再只传人数；群聊成员列表、状态、输入状态、已读位置都可以扩展在 `Participant` 上。
+- `getConnectionInfo()` 可选，用于向状态面板提供当前传输方式（P2P/中转）与中继地址；`FallbackChatTransport` 实现该方法。
 - `onTyping` 与 `onReadReceipt` 已作为可选回调预留，传输层目前不触发。
 - 错误使用 `ChatErrorCode`（如 `relay-failed`、`peer-connect-failed`、`room-full`、`decrypt-failed`、`password-required`、`send-failed` 等），不传递 UI 文案。
 
@@ -209,7 +211,9 @@ interface MessageCipher {
 ```ts
 interface ChatState {
   readonly status: ConnectionStatus
+  readonly roomId: string
   readonly roomKind: RoomKind
+  readonly connection: ChatConnectionInfo
   readonly participants: readonly Participant[]
   readonly messages: readonly ChatMessage[]
   readonly error: ChatError | null
@@ -233,7 +237,7 @@ new ChatSession(transport, room, { createId?, now?, leaveGraceMs? })
 - `disconnect()`：标记销毁、清除待确认的离开定时器、清空监听并离开房间。
 - 处理传输回调：
   - `onMessage`：校验载荷、按 `id` 去重、追加 `author: 'peer'` 的消息。
-  - `onParticipantsChange`：更新参与者列表；存在非自身成员时为 `connected`，否则回到 `waiting`（若当前为 `error` 则保持 `error`）。加入成功后按显示名做差异比较：新名字追加“XXXX 加入了房间”；已宣布名字消失后进入 `8000ms` 离开确认，期间同名成员重新出现则取消离开通知，超时才追加“XXXX 离开了房间”。名字取 `Participant.displayName`，缺失时用 `createDefaultDisplayName(id)` 兜底。
+  - `onParticipantsChange`：更新参与者列表；存在非自身成员时为 `connected`，否则回到 `waiting`（若当前为 `error` 则保持 `error`）。同步 `transport.getConnectionInfo()` 到 `connection`（P2P/中转与中继地址）。加入成功后按显示名做差异比较：新名字追加“XXXX 加入了房间”；已宣布名字消失后进入 `8000ms` 离开确认，期间同名成员重新出现则取消离开通知，超时才追加“XXXX 离开了房间”。名字取 `Participant.displayName`，缺失时用 `createDefaultDisplayName(id)` 兜底。
   - 系统通知只保存在本地内存消息列表，不通过传输端口发送；双方各自根据成员变化生成通知。
   - `onError`：无对端时记录错误；有对端时忽略非致命错误，`decrypt-failed`、`encryption-failed`、`room-full`、`password-required`、`invalid-room` 仍会进入错误状态。
   - `onTyping` / `onReadReceipt`：更新对应参与者的 `typing` / `lastReadMessageId`，供后续 UI 使用。
@@ -300,7 +304,7 @@ URL 房间规则：
 - 查询参数名为 `room`。
 - 若 URL 中没有合法房间 ID，则生成新的 16 位 ID 并写回当前 URL。
 - 使用 `history.replaceState`，不新增历史记录。
-- 同一个完整 URL 即代表同一个房间；当前没有复制链接按钮，分享依赖浏览器地址栏。
+- 同一个完整 URL 即代表同一个房间；右上角菜单中的“分享”会复制当前页面 URL。
 
 ### 4.4 `@nihil/ui`
 
@@ -309,6 +313,8 @@ URL 房间规则：
 | 文件 | 职责 |
 | --- | --- |
 | `chat/ChatPage.vue` | 页面布局、滚动控制、页面入场动画、错误文本展示、组合组件 |
+| `chat/components/ChatMenu.vue` | 右上角菜单按钮、分享 URL、打开状态面板 |
+| `chat/components/StatusPanel.vue` | 状态面板：小屏底部抽屉、大屏居中弹窗，展示连接方式、状态、成员、房间 ID 与中继地址 |
 | `chat/components/ChatComposer.vue` | 输入框、自适应高度、Enter 发送、Shift+Enter 换行、IME 防误触、发送按钮动画 |
 | `chat/components/ChatMessage.vue` | 单条消息展示与入场动画；普通消息左右对齐，系统通知水平居中 |
 | `chat/composables/useChat.ts` | 将 `ChatSession` 的状态订阅与生命周期接到 Vue |
@@ -319,8 +325,8 @@ URL 房间规则：
 
 - `useChat(session)` 在 `onMounted` 订阅状态并调用 `connect()`，在 `onUnmounted` 调用 `disconnect()`。
 - 消息数量变化后自动滚动到底部。
-- 页面只有消息区（含系统通知）、输入区和错误文本（仅错误时显示）。
-- 当前没有页眉、状态栏、空状态、中心指示灯、复制按钮、消息气泡、时间戳、分隔线或提示文案；系统通知是唯一允许的提示性文本。
+- 页面只有消息区（含系统通知）、输入区、错误文本（仅错误时显示）与右上角菜单按钮；菜单与状态面板仅在用户主动打开时出现。
+- 当前没有页眉、常驻状态栏、空状态、中心指示灯、常驻复制按钮、消息气泡、时间戳、分隔线或提示文案；系统通知与菜单/状态面板内功能性文案是唯一允许的提示性文本。
 - 当前消息组件只渲染 `message.text`：系统消息（`kind === 'system'` 或 `author === 'system'`）水平居中、小号弱化文字；普通消息左右对齐。未来媒体消息、引用、撤回、已读、发送者名称在 UI 层按 `kind` / `sender` / `replyTo` / `status` 分支展示。
 - 具体视觉与动效规范见 `docs/design.md`。
 

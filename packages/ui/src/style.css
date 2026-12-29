@@ -7,6 +7,7 @@
   --color-canvas: #0a0a0a;
   --color-ink: #f1efe8;
   --color-muted: #8e8d85;
+  --color-panel: #151515;
 }
 
 @layer base {
@@ -14,10 +15,12 @@
   body,
   #app {
     height: 100%;
+    overflow: hidden;
   }
 
   html {
     color-scheme: dark;
+    overscroll-behavior: none;
   }
 
   body {

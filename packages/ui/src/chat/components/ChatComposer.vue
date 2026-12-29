@@ -77,7 +77,7 @@ onMounted(resize)
         placeholder="输入消息"
         enterkeyhint="send"
         autocomplete="off"
-        class="max-h-[132px] min-h-11 flex-1 resize-none bg-transparent py-2.5 text-[15px] leading-6 text-ink outline-none placeholder:text-muted/50"
+        class="max-h-[132px] min-h-11 flex-1 resize-none bg-transparent py-2.5 text-base leading-6 text-ink outline-none placeholder:text-muted/50"
         @input="resize"
         @keydown="onKeydown"
       ></textarea>

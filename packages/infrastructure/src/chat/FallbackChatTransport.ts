@@ -1,4 +1,5 @@
 import type {
+  ChatConnectionInfo,
   ChatErrorCode,
   ChatPayload,
   ChatRoom,
@@ -94,6 +95,13 @@ export class FallbackChatTransport implements ChatTransport {
       }
       throw error
     }
+  }
+
+  getConnectionInfo(): ChatConnectionInfo {
+    if (this.active === 'relay') {
+      return { mode: 'relay', relayUrl: this.relay.getEndpoint() }
+    }
+    return { mode: 'p2p' }
   }
 
   async leave(): Promise<void> {

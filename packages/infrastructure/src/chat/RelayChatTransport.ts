@@ -132,6 +132,10 @@ export class RelayChatTransport implements ChatTransport {
     return this.participants
   }
 
+  getEndpoint(): string {
+    return this.socketUrl()
+  }
+
   private connect(generation: number): Promise<void> {
     return new Promise((resolve, reject) => {
       const socket = new WebSocket(this.socketUrl())

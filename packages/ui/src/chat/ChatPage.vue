@@ -3,13 +3,16 @@ import { animate } from 'animejs'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import type { ChatSession } from '@nihil/application'
 import ChatComposer from './components/ChatComposer.vue'
+import ChatMenu from './components/ChatMenu.vue'
 import ChatMessage from './components/ChatMessage.vue'
 import { useChat } from './composables/useChat'
+import { useVisualViewport } from './composables/useVisualViewport'
 import { formatChatError } from './errorMessage'
 
 const props = defineProps<{ session: ChatSession }>()
 
 const { state, sendMessage } = useChat(props.session)
+const { height: viewportHeight, style: shellStyle } = useVisualViewport()
 
 const shell = ref<HTMLElement | null>(null)
 const scroller = ref<HTMLElement | null>(null)
@@ -48,6 +51,11 @@ watch(
   },
 )
 
+watch(viewportHeight, async () => {
+  await nextTick()
+  scrollToBottom(false)
+})
+
 onMounted(() => {
   const element = shell.value
   if (!element) return
@@ -67,11 +75,23 @@ onMounted(() => {
 </script>
 
 <template>
-  <div ref="shell" class="flex h-dvh w-full justify-center overflow-hidden" style="opacity: 0">
-    <div class="flex h-full w-full max-w-2xl flex-col">
+  <div
+    ref="shell"
+    class="fixed inset-x-0 top-0 flex h-dvh w-full justify-center overflow-hidden"
+    :style="shellStyle"
+    style="opacity: 0"
+  >
+    <div class="relative flex h-full w-full max-w-2xl flex-col">
+      <ChatMenu
+        :connection="state.connection"
+        :status="state.status"
+        :participants="state.participants"
+        :room-id="state.roomId"
+      />
+
       <main
         ref="scroller"
-        class="scrollbar-none flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 pt-6 sm:px-7"
+        class="scrollbar-none flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 pt-16 sm:px-7"
         aria-label="聊天记录"
       >
         <ol

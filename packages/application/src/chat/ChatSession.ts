@@ -3,6 +3,7 @@ import {
   createDefaultDisplayName,
   normalizeMessageText,
   parseChatPayload,
+  type ChatConnectionInfo,
   type ChatError,
   type ChatErrorCode,
   type ChatMessage,
@@ -18,7 +19,9 @@ import {
 
 export interface ChatState {
   readonly status: ConnectionStatus
+  readonly roomId: string
   readonly roomKind: RoomKind
+  readonly connection: ChatConnectionInfo
   readonly participants: readonly Participant[]
   readonly messages: readonly ChatMessage[]
   readonly error: ChatError | null
@@ -64,7 +67,9 @@ export class ChatSession {
     this.leaveGraceMs = options.leaveGraceMs ?? DEFAULT_LEAVE_GRACE_MS
     this.state = {
       status: 'connecting',
+      roomId: room.id,
       roomKind: room.policy.kind,
+      connection: { mode: 'p2p' },
       participants: [],
       messages: [],
       error: null,
@@ -89,6 +94,7 @@ export class ChatSession {
       await this.transport.join(this.room, this.handlers)
       if (this.disposed) return
       this.joined = true
+      this.syncConnectionInfo()
       this.appendSystemMessage('你加入了房间')
       this.syncParticipantNotifications(this.state.participants)
       if (this.state.status === 'connecting') {
@@ -162,6 +168,7 @@ export class ChatSession {
         })
       }
 
+      this.syncConnectionInfo()
       if (this.joined) this.syncParticipantNotifications(next)
     },
     onError: (error) => {
@@ -177,6 +184,15 @@ export class ChatSession {
       if (this.disposed) return
       this.updateParticipant(participantId, { lastReadMessageId: messageId })
     },
+  }
+
+  private syncConnectionInfo(): void {
+    const info = this.transport.getConnectionInfo?.()
+    if (!info) return
+    if (info.mode === this.state.connection.mode && info.relayUrl === this.state.connection.relayUrl) {
+      return
+    }
+    this.update({ connection: info })
   }
 
   private hasPeer(): boolean {

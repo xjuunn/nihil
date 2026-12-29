@@ -126,11 +126,12 @@ npm run build
 6. 移动端 390px、320px 宽度无横向滚动。
 7. 界面符合 `docs/design.md`：全局深色、一体化、无卡片、无多余元素/线条/提示。
 8. 打开房间后只有系统通知，没有中心指示灯、空状态或“说点什么吧”等文案。
-9. `prefers-reduced-motion` 下功能正常。
-10. 错误状态只显示一行小号错误文字，不出现卡片或边框。
-11. `GET http://localhost:3003/api/relay` 返回 `{"ok":true,"store":"memory"}`；`POST /api/relay` 返回 426。P2P 正常连接时，Network 中不应出现 `/api/relay` 请求；只有 P2P 失败或 5000ms 宽限后仍无对端时才建立 `/api/relay` WebSocket。
-12. 阻断外部 `wss://`（不要阻断 localhost）后，两个页面在数秒内自动切换到 `/api/relay` WebSocket，仍显示加入/离开通知并可双向收发消息；抓包确认 WebSocket `message` 帧的 `payload` 是密文而不是聊天明文，且没有周期性 HTTP 轮询。
-13. 生产/预览环境配置 Upstash Redis（`REDIS_URL`）后，`GET /api/relay` 返回 `{"ok":true,"store":"redis"}`；未配置 Redis 返回 503，P2P 仍可工作。模拟阻断公网信令时，Trystero 自身的 WebSocket 网络错误可忽略。
+9. 右上角菜单按钮可见；点击后菜单包含“分享”和“状态”，分享复制当前 URL，状态打开面板；状态面板在小屏为底部抽屉、大屏为居中弹窗，显示连接方式、连接状态、在线成员、显示名、房间 ID 与中继地址；Escape/遮罩/关闭按钮可关闭。
+10. `prefers-reduced-motion` 下功能正常。
+11. 错误状态只显示一行小号错误文字，不出现卡片或边框。
+12. `GET http://localhost:3003/api/relay` 返回 `{"ok":true,"store":"memory"}`；`POST /api/relay` 返回 426。P2P 正常连接时，Network 中不应出现 `/api/relay` 请求；只有 P2P 失败或 5000ms 宽限后仍无对端时才建立 `/api/relay` WebSocket。
+13. 阻断外部 `wss://`（不要阻断 localhost）后，两个页面在数秒内自动切换到 `/api/relay` WebSocket，仍显示加入/离开通知并可双向收发消息；抓包确认 WebSocket `message` 帧的 `payload` 是密文而不是聊天明文，且没有周期性 HTTP 轮询。
+14. 生产/预览环境配置 Upstash Redis（`REDIS_URL`）后，`GET /api/relay` 返回 `{"ok":true,"store":"redis"}`；未配置 Redis 返回 503，P2P 仍可工作。模拟阻断公网信令时，Trystero 自身的 WebSocket 网络错误可忽略。
 
 ## 10. 文档同步流程
 
