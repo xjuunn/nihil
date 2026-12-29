@@ -12,8 +12,13 @@ export function useVisualViewport() {
       return
     }
 
-    height.value = Math.round(viewport.height)
-    top.value = Math.round(viewport.offsetTop)
+    const layoutHeight = window.innerHeight
+    const visualHeight = Math.max(1, Math.min(Math.round(viewport.height), layoutHeight))
+    const maxTop = Math.max(0, layoutHeight - visualHeight)
+
+    height.value = visualHeight
+    // iOS can keep a stale offsetTop after the keyboard closes; keep the shell inside the layout viewport.
+    top.value = Math.min(Math.max(0, Math.round(viewport.offsetTop)), maxTop)
   }
 
   const style = computed(() =>

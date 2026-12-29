@@ -77,9 +77,8 @@ onMounted(() => {
 <template>
   <div
     ref="shell"
-    class="fixed inset-x-0 top-0 flex h-dvh w-full justify-center overflow-hidden"
+    class="fixed inset-x-0 top-0 flex h-dvh w-full justify-center overflow-hidden opacity-0"
     :style="shellStyle"
-    style="opacity: 0"
   >
     <div class="relative flex h-full w-full max-w-2xl flex-col">
       <ChatMenu
