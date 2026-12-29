@@ -111,7 +111,7 @@ npm run typecheck -w @nihil/ui
 - **房间策略与设置**：房间类型（`private` / `group`）、人数上限、密码、静态保留策略统一放在 `@nihil/domain` 的 `Room.ts` / `RoomPolicy` 中；房间内动态同步的阅后即焚与消息数量设置放在 `RoomSettings.ts`，控制消息联合类型放在 `RoomControl.ts`。不要在 UI 或传输层硬编码“私聊 2 人”、5/10 秒或 5/10 条等规则。
 - **消息模型**：消息类型（文本/图片/视频/语音/文件/表情/系统）、附件元数据、引用、过期时间、发送状态统一放在 `ChatMessage.ts`。新增类型必须同步扩展 `parseChatPayload` 校验，不能直接透传未校验的远端数据。
 - **参与者**：成员列表、显示名、在线状态、输入状态、已读位置统一使用 `Participant`；成员变化通过 `onParticipantsChange` 传递完整列表，不要只维护人数。默认显示名由会话级随机客户端 ID 通过 `createDefaultDisplayName` 生成 4 位字符，并保存在 `sessionStorage` 的会话身份键中，刷新页面保持不变；P2P 通过 presence 动作、中继通过 WebSocket join 帧同步显示名，缺失时才用 `createDefaultDisplayName(id)` 兜底。后续改名覆盖 `Participant.displayName` 即可。
-- **系统通知**：加入/离开房间通知使用 `kind: 'system'`、`author: 'system'`，由 `ChatSession` 本地生成并写入消息列表，不通过传输端口发送；文案在应用层组装（当前为“已就绪”“XXXX 加入了房间”“XXXX 离开了房间”），UI 只负责水平居中渲染。通知按显示名去重，离开通知延迟 `8000ms` 确认，避免刷新时同一名字被重复宣布加入/离开。系统通知与普通消息一样参与已读与阅后即焚：仅在本端页面活跃且实际可见时由 `useReadReceipts` 交给 `markMessagesRead(ids)` 在本地标记为 `read`（不发送 `read-receipt`），开启阅后即焚后在已读计时到期后隐藏。
+- **系统通知**：加入/离开房间通知使用 `kind: 'system'`、`author: 'system'`，由 `ChatSession` 本地生成并写入消息列表，不通过传输端口发送；文案在应用层组装（当前为“已就绪”“XXXX 加入了房间”“XXXX 离开了房间”），UI 只负责水平居中渲染。通知按显示名去重；成员消失时立即追加“XXXX 离开了房间”，与隐藏顶部 `<nav>` 菜单区、输入框和发送按钮在同一状态更新中同时发生；同一显示名在 `8000ms` 内重新出现时撤销该离开通知并抑制加入通知，避免刷新时同一名字被重复宣布加入/离开。系统通知与普通消息一样参与已读与阅后即焚：仅在本端页面活跃且实际可见时由 `useReadReceipts` 交给 `markMessagesRead(ids)` 在本地标记为 `read`（不发送 `read-receipt`），开启阅后即焚后在已读计时到期后隐藏。
 - **错误语义**：domain 只定义 `ChatErrorCode`，基础设施和应用层只传递错误码；中文文案只在 `packages/ui/src/chat/errorMessage.ts` 中映射，不要在基础设施或应用层返回 UI 文案。`relay-failed` 同时覆盖信令中继和备用中继失败；Fallback 在备用通道可用时吞掉可降级的 P2P 错误。
 - **消息加密**：应用层只处理明文 `ChatPayload` 与控制消息；发送前加密、接收后解密由 `MessageCipher` 端口负责，当前由 `WebCryptoMessageCipher` 实现 AES-GCM（HKDF-SHA256 从 `roomId` 与可选 `password` 派生密钥），并注入 P2P 与中继传输。控制消息使用同一密钥但 AAD 为 `${roomId}\0control` 做域分离；中继服务端只接触密文字符串，不要在组件中直接做加解密。
 - **已读回执与消息状态**：对方消息收到时仅以 `status: 'delivered'` 追加，不立即发送回执。只有对方页面可见（`document.visibilityState === 'visible'`）、窗口聚焦（`document.hasFocus()`）且消息实际进入消息区可视范围（至少可见一行高度，IntersectionObserver + 几何复核）时，UI 才调用 `ChatSession.markMessagesRead(ids)`；应用层据此将截至最新可见消息的对方文本消息标记为 `read`、启动本端阅后即焚计时，并通过 `ChatTransport.sendControl` 发送加密的 `read-receipt` 控制消息（`readerId`、`messageId`）；请求中可见的系统通知只在本地标记为 `read` 并启动本端计时，不发送 `read-receipt`。发送方收到后将截至目标消息的所有己方文本消息标记为 `read`，并更新对应 `Participant.lastReadMessageId`。标签页在后台、手机浏览器切到后台、窗口失焦、消息不在可视区域或脚本暂停期间不得标记已读或发送回执。发送方自己的消息仅在 `status` 为 `sent` / `delivered` 时显示单对钩，`status` 为 `read` 时显示双对钩；`sending` / `failed` / `recalled` 不显示。回执只表示对方页面活跃且已展示该消息，不代表对方人工阅读。
@@ -189,8 +189,8 @@ npm run build
 
 - 打开页面后 URL 自动带有 `?room=<房间ID>`，消息区显示居中的“已就绪”系统通知；房间内只有自己时顶部 `<nav>` 菜单区、输入框与发送按钮全部隐藏，消息区保留顶部/底部安全区留白。
 - 两个页面使用同一 URL 可以建立连接，双方显示“XXXX 加入了房间”系统通知，顶部 `<nav>` 菜单区、输入框与发送按钮出现，并能双向收发消息；顶部 `<nav>` 位于消息区上方占位，滚动消息时菜单图标不会与消息文字重叠。
-- 对方离开后显示“XXXX 离开了房间”系统通知（受连接检测延迟影响可能需数秒）；其他成员全部离开后顶部 `<nav>` 菜单区、输入框与发送按钮再次隐藏。
-- 刷新后消息清空，显示名保持不变；连续刷新不会产生重复的随机名字加入/离开通知。`sessionStorage` 仅新增会话身份键（随机客户端 ID 与显示名），`localStorage`、`IndexedDB`、Cookie 无新增数据。
+- 对方离开后，顶部 `<nav>` 菜单区、输入框与发送按钮隐藏的同时显示“XXXX 离开了房间”系统通知（受连接检测延迟影响可能需数秒，但隐藏与通知之间不得有可见延迟）；其他成员全部离开后顶部 `<nav>` 菜单区、输入框与发送按钮再次隐藏。
+- 刷新后消息清空，显示名保持不变；连续刷新不会产生重复的随机名字加入/离开通知（同名在 `8000ms` 内重新加入时撤销离开通知并抑制加入通知）。`sessionStorage` 仅新增会话身份键（随机客户端 ID 与显示名），`localStorage`、`IndexedDB`、Cookie 无新增数据。
 - `GET /api/relay` 健康检查正常；P2P 正常时不应请求 `/api/relay`；阻断 `wss://` 或 P2P 超时后，两个页面自动切换到 `/api/relay` WebSocket，仍能显示加入/离开通知并双向收发消息；WebSocket `message` 帧只含密文，房间设置控制消息以 `c.` 前缀的密文负载传输。
 - 控制台没有应用错误（模拟阻断公网信令时，Trystero 自身的网络错误可忽略）。
 - 移动端 390px、320px 宽度无横向滚动；软键盘弹出时页面保持可见，输入区始终吸附在键盘上方。

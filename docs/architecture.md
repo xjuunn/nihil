@@ -267,6 +267,8 @@ interface ChatState {
 new ChatSession(transport, room, { createId?, now?, leaveGraceMs? })
 ```
 
+`leaveGraceMs` 为同名重新加入时撤销离开通知的窗口，默认 `8000ms`；离开通知本身在成员消失时立即追加，与 UI 隐藏顶部 `<nav>`/输入区同步。
+
 职责：
 
 - `connect()`：通过传输端口加入 `ChatRoom`；成功后进入 `waiting`，若已有非自身参与者则进入 `connected`；失败进入 `error`（`join-failed`）。加入成功后追加本地系统消息“已就绪”，并对当前已有成员追加“XXXX 加入了房间”。
@@ -277,11 +279,11 @@ new ChatSession(transport, room, { createId?, now?, leaveGraceMs? })
   - 发送成功后状态更新为 `sent`；失败时标记为 `failed`，错误码为 `send-failed`，并返回 `false`（输入框保留草稿）。
 - `markMessagesRead(messageIds)`：请求中可见的系统通知在本地标记为 `read` 并同步阅后即焚定时器，不发送回执；对方消息取请求中位于消息列表最新的一条非系统对方消息作为读取位置，将截至该位置的对方文本消息标记为 `read`（不重复处理已读消息），更新后立即同步阅后即焚定时器，并仅在对方消息新变为已读时通过 `transport.sendControl` 发送最新读取位置对应的 `read-receipt`。若没有新的未读消息则不发送回执。该方法由 UI 在页面活跃且消息实际可见时调用，应用层不直接依赖 DOM 可见性。
 - `updateSettings(settings)`：用 `parseRoomSettings` 校验后立即应用到本端状态，版本号按 Lamport 风格自增（本地当前版本 + 1），`updatedBy` 取自身参与者 id；随后尽力通过 `transport.sendControl` 广播 `room-settings` 控制消息。发送失败不回滚本地设置，后续参与者变化时会再次广播。相同设置不重复递增版本或广播。
-- `disconnect()`：标记销毁、清除待确认的离开定时器与所有消息过期定时器、清空监听并离开房间。
+- `disconnect()`：标记销毁、清除同名重连撤销定时器与所有消息过期定时器、清空监听并离开房间。
 - 处理传输回调：
   - `onMessage`：校验载荷、按 `id` 去重、追加 `author: 'peer'` 的消息（`status: 'delivered'`）；此时不发送 `read-receipt`、不启动本端阅后即焚计时，等待 UI 在页面活跃且消息实际可见时调用 `markMessagesRead()`。
   - `onControl`：校验控制消息；收到 `room-settings` 时按 `version` 与 `updatedBy` 决定是否采纳：版本更高者覆盖，同版本按 `updatedBy` 字典序较大者胜出，旧版本忽略。采纳后立即更新 `settings` 并对已有消息重新应用计时/裁剪。收到 `read-receipt` 时忽略自身发出的回执，将截至目标消息的全部己方文本消息标记为 `read`，更新对应 `Participant.lastReadMessageId`；若开启阅后即焚，仅为本次新变为已读的己方消息写入 `expiresAt = now + burnAfterReadMs` 并启动定时器。
-  - `onParticipantsChange`：更新参与者列表；存在非自身成员时为 `connected`，否则回到 `waiting`（若当前为 `error` 则保持 `error`）。同步 `transport.getConnectionInfo()` 到 `connection`（P2P/中转与中继地址）。加入成功后除同步成员通知外，若当前设置版本大于 0 且存在其他成员，则广播当前 `room-settings`，使后加入成员与断线重连成员获得最新设置；版本为 0 时不主动广播。成员通知按显示名做差异比较：新名字追加“XXXX 加入了房间”；已宣布名字消失后进入 `8000ms` 离开确认，期间同名成员重新出现则取消离开通知，超时才追加“XXXX 离开了房间”。名字取 `Participant.displayName`，缺失时用 `createDefaultDisplayName(id)` 兜底。
+  - `onParticipantsChange`：更新参与者列表；存在非自身成员时为 `connected`，否则回到 `waiting`（若当前为 `error` 则保持 `error`）。同步 `transport.getConnectionInfo()` 到 `connection`（P2P/中转与中继地址）。加入成功后除同步成员通知外，若当前设置版本大于 0 且存在其他成员，则广播当前 `room-settings`，使后加入成员与断线重连成员获得最新设置；版本为 0 时不主动广播。成员通知按显示名做差异比较：新名字追加“XXXX 加入了房间”；已宣布名字消失时立即追加“XXXX 离开了房间”，与状态回到 `waiting`、隐藏顶部 `<nav>`/输入区在同一状态更新中完成；同时记录 `8000ms` 同名重连窗口，窗口内同名成员重新出现则移除该离开通知并抑制加入通知，窗口结束后才允许再次宣告加入/离开。名字取 `Participant.displayName`，缺失时用 `createDefaultDisplayName(id)` 兜底。
   - 系统通知只保存在本地内存消息列表，不通过传输端口发送；双方各自根据成员变化生成通知。
   - `onError`：无对端时记录错误；有对端时忽略非致命错误，`decrypt-failed`、`encryption-failed`、`room-full`、`password-required`、`invalid-room` 仍会进入错误状态。
   - `onTyping` / `onReadReceipt`：更新对应参与者的 `typing` / `lastReadMessageId`，作为传输层预留回调；当前已读回执通过加密 `read-receipt` 控制消息走 `onControl`。
@@ -458,11 +460,11 @@ Trystero 发现并连接对端
   → transport 通过 getUsers() + selfId + 已知显示名重新构建 Participant[]
   → ChatSession.onParticipantsChange(participants)
   → 存在非自身成员 → state.status = 'connected'
-  → 按显示名对比：新名字 → 追加“XXXX 加入了房间”；名字消失 → 启动 8000ms 离开确认
+  → 按显示名对比：新名字 → 追加“XXXX 加入了房间”；名字消失 → 立即追加“XXXX 离开了房间”，并记录 8000ms 同名重连撤销窗口
   → 存在其他参与者：顶部 <nav> 菜单区与 ChatComposer（输入框与发送按钮）显示，发送按钮可用
 ```
 
-对端离开时同理，非自身成员为空后状态回到 `waiting`，顶部 `<nav>` 菜单区与 `ChatComposer` 隐藏（菜单按钮、输入框与发送按钮移除）；显示名在 `8000ms` 宽限内重新出现时取消离开通知，否则追加“XXXX 离开了房间”。由于依赖底层连接检测，状态变化可能有几秒延迟。连续刷新时，同一标签页复用同一显示名，且同一名字的加入/离开会被合并，不会产生大量重复通知。系统通知不通过网络同步，由双方各自的成员变化事件生成。
+对端离开时同理，非自身成员为空后状态回到 `waiting`，顶部 `<nav>` 菜单区与 `ChatComposer` 隐藏（菜单按钮、输入框与发送按钮移除），并在同一状态更新中立即追加“XXXX 离开了房间”，因此隐藏输入区/菜单与离开通知同时出现；同一显示名在 `8000ms` 窗口内重新出现时移除该离开通知并抑制加入通知，窗口结束后才允许再次宣告加入/离开。由于依赖底层连接检测，状态变化可能有几秒延迟。连续刷新时，同一标签页复用同一显示名，短暂出现的离开通知会在同名重新加入时撤销，不会留下大量重复通知。系统通知不通过网络同步，由双方各自的成员变化事件生成。
 
 ### 5.3 发送消息
 
@@ -604,7 +606,7 @@ Trystero room.ready 成功，但信令不可用或 P2P 未建立
 | 房间人数 / 私聊最多 2 人 / 第三人处理 | `RoomPolicy.maxParticipants`、`Participant[]`、`ChatErrorCode 'room-full'`、`onParticipantsChange` | 传输层把 `maxParticipants` 映射到 Trystero `maxUsers`；处理 `room-full`；必要时清空消息并关闭会话；UI 只通过 `participants` 展示成员 |
 | 私聊 / 群聊 | `RoomKind`、`createPrivateRoom`、`createGroupRoom`、`ChatState.roomKind` | 应用入口根据 URL 或用户选择创建对应 `ChatRoom`；UI 根据 `roomKind` 决定是否展示发送者名称、成员列表等 |
 | 群聊显示发送者名字 | `MessageSender`、`Participant.displayName`、`ChatPayload.sender` | 传输层在载荷中携带发送者显示名；UI 在 `roomKind === 'group'` 时展示 |
-| 系统通知 / 显示名 / 改名 | `MessageKind 'system'`、`author 'system'`、`createDefaultDisplayName`、`Participant.displayName` | 当前由 `ChatSession` 本地生成加入/离开通知，按显示名去重并延迟确认离开；改名功能通过更新 `Participant.displayName` 并同步成员/消息载荷实现 |
+| 系统通知 / 显示名 / 改名 | `MessageKind 'system'`、`author 'system'`、`createDefaultDisplayName`、`Participant.displayName` | 当前由 `ChatSession` 本地生成加入/离开通知，按显示名去重，成员消失时立即追加离开通知并用 `8000ms` 同名重连窗口撤销；改名功能通过更新 `Participant.displayName` 并同步成员/消息载荷实现 |
 | 图片 / 视频 / 语音 / 文件 / 表情 | `MessageKind`、`MessageAttachment`、`ChatPayload.attachment`、`parseChatPayload` | 定义媒体上传/下载端口（二进制传输），在基础设施实现加密分片传输；UI 按 `kind` 渲染对应组件 |
 | 发送前加密 / 接收后解密 | `MessageCipher` 端口、`CipherContext { roomId, password? }`、`WebCryptoMessageCipher` | 已由 `WebCryptoMessageCipher` 实现并注入 P2P 与中继传输；后续媒体二进制复用同一 cipher |
 | P2P 失败自动降级 | `FallbackChatTransport`、`RelayChatTransport`、`apps/web/server/relay.ts` | 已实现懒加载中继、WebSocket 实时传输、心跳与重连；P2P 正常时不请求中继；后续新增协议动作时同步更新客户端、服务端与文档 |

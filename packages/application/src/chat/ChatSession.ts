@@ -62,7 +62,10 @@ export class ChatSession {
   private settingsVersion = 0
   private settingsUpdatedBy: string | undefined
   private readonly announcedParticipantNames = new Set<string>()
-  private readonly pendingLeaveTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly pendingLeaveRollbacks = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout>; messageId: string }
+  >()
   private readonly expiryTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
   constructor(
@@ -202,7 +205,7 @@ export class ChatSession {
     if (this.disposed) return
     this.disposed = true
     this.joined = false
-    this.clearPendingLeaveTimers()
+    this.clearPendingLeaveRollbacks()
     this.clearExpiryTimers()
     this.announcedParticipantNames.clear()
     this.listeners.clear()
@@ -363,7 +366,7 @@ export class ChatSession {
     return this.state.participants.some((participant) => !participant.isSelf)
   }
 
-  private appendSystemMessage(text: string): void {
+  private appendSystemMessage(text: string): string {
     const payload: ChatPayload = {
       id: this.createId(),
       kind: 'system',
@@ -372,6 +375,7 @@ export class ChatSession {
     }
 
     this.append(createChatMessage(payload, 'system', 'delivered'))
+    return payload.id
   }
 
   private syncParticipantNotifications(participants: readonly Participant[]): void {
@@ -381,10 +385,11 @@ export class ChatSession {
       currentNames.add(this.participantName(participant))
     }
 
-    for (const [name, timer] of this.pendingLeaveTimers) {
+    for (const [name, pending] of this.pendingLeaveRollbacks) {
       if (!currentNames.has(name)) continue
-      clearTimeout(timer)
-      this.pendingLeaveTimers.delete(name)
+      clearTimeout(pending.timer)
+      this.pendingLeaveRollbacks.delete(name)
+      this.removeMessage(pending.messageId)
     }
 
     for (const name of currentNames) {
@@ -394,26 +399,25 @@ export class ChatSession {
     }
 
     for (const name of [...this.announcedParticipantNames]) {
-      if (currentNames.has(name) || this.pendingLeaveTimers.has(name)) continue
+      if (currentNames.has(name) || this.pendingLeaveRollbacks.has(name)) continue
       this.scheduleLeaveNotification(name)
     }
   }
 
   private scheduleLeaveNotification(name: string): void {
+    const messageId = this.appendSystemMessage(`${name} 离开了房间`)
     const timer = setTimeout(() => {
-      this.pendingLeaveTimers.delete(name)
+      this.pendingLeaveRollbacks.delete(name)
       if (this.disposed || !this.joined) return
-      if (!this.announcedParticipantNames.delete(name)) return
-
-      this.appendSystemMessage(`${name} 离开了房间`)
+      this.announcedParticipantNames.delete(name)
     }, this.leaveGraceMs)
 
-    this.pendingLeaveTimers.set(name, timer)
+    this.pendingLeaveRollbacks.set(name, { timer, messageId })
   }
 
-  private clearPendingLeaveTimers(): void {
-    for (const timer of this.pendingLeaveTimers.values()) clearTimeout(timer)
-    this.pendingLeaveTimers.clear()
+  private clearPendingLeaveRollbacks(): void {
+    for (const pending of this.pendingLeaveRollbacks.values()) clearTimeout(pending.timer)
+    this.pendingLeaveRollbacks.clear()
   }
 
   private participantName(participant: Participant): string {
@@ -538,6 +542,11 @@ export class ChatSession {
   }
 
   private removeMessage(id: string): void {
+    const timer = this.expiryTimers.get(id)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      this.expiryTimers.delete(id)
+    }
     const messages = this.state.messages.filter((message) => message.id !== id)
     if (messages.length === this.state.messages.length) return
     this.update({ messages })
