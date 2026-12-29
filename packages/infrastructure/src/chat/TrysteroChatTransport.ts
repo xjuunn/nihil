@@ -5,7 +5,17 @@ import {
   type RoomError,
   type Unsubscribe,
 } from 'trystero'
-import type { ChatPayload, ChatTransport, ChatTransportHandlers } from '@nihil/domain'
+import type {
+  ChatError,
+  ChatPayload,
+  ChatRoom,
+  ChatTransport,
+  ChatTransportHandlers,
+  MessageCipher,
+  Participant,
+} from '@nihil/domain'
+import { createDefaultDisplayName } from '@nihil/domain'
+import type { CipherContext } from '@nihil/domain'
 
 const APP_ID = 'nihil.app/chat'
 const MESSAGE_ACTION = 'message'
@@ -18,50 +28,69 @@ const RELAY_URLS = [
   'wss://nostrelay.circum.space',
 ]
 
+type WirePayload = ChatPayload | string
+
 export class TrysteroChatTransport implements ChatTransport {
   private room: Room | null = null
-  private action: MessageAction<ChatPayload> | null = null
+  private action: MessageAction<WirePayload> | null = null
   private unsubscribers: Unsubscribe[] = []
   private handlers: ChatTransportHandlers | null = null
-  private peerCount = 0
+  private selfId: string | null = null
+  private cipherContext: CipherContext | null = null
 
-  async join(roomId: string, handlers: ChatTransportHandlers): Promise<void> {
+  constructor(private readonly cipher?: MessageCipher) {}
+
+  async join(chatRoom: ChatRoom, handlers: ChatTransportHandlers): Promise<void> {
+    await this.leave()
+
     this.handlers = handlers
-    this.peerCount = 0
+    this.cipherContext = { roomId: chatRoom.id, password: chatRoom.password }
 
     const room = joinRoom(
       {
         appId: APP_ID,
         identity: 'none',
+        password: chatRoom.password,
         relayConfig: { urls: RELAY_URLS },
       },
-      roomId,
+      chatRoom.id,
     )
     this.room = room
 
-    const action = room.makeAction<ChatPayload>(MESSAGE_ACTION)
+    const action = room.makeAction<WirePayload>(MESSAGE_ACTION)
     this.action = action
 
     this.unsubscribers = [
-      action.onMessage((payload) => this.handlers?.onMessage(payload)),
-      room.onPeerJoin(() => this.syncPeerCount()),
-      room.onPeerLeave(() => this.syncPeerCount()),
+      action.onMessage((wire) => {
+        void this.handleIncoming(wire)
+      }),
+      room.onPeerJoin(() => this.syncParticipants()),
+      room.onPeerLeave(() => this.syncParticipants()),
       room.onError((error) => this.handlers?.onError(describeRoomError(error))),
     ]
 
     try {
       await room.ready
+      const self = await room.getSelf()
+      this.selfId = self.userId
     } catch (error) {
       this.cleanup()
+      await room.leave().catch(() => undefined)
       throw error
     }
 
-    this.syncPeerCount()
+    this.syncParticipants()
   }
 
   async send(payload: ChatPayload): Promise<void> {
     if (!this.action) throw new Error('聊天室尚未连接')
-    await this.action.send(payload)
+
+    const wire: WirePayload =
+      this.cipher && this.cipherContext
+        ? await this.cipher.encrypt(payload, this.cipherContext)
+        : payload
+
+    await this.action.send(wire)
   }
 
   async leave(): Promise<void> {
@@ -70,12 +99,50 @@ export class TrysteroChatTransport implements ChatTransport {
     if (room) await room.leave().catch(() => undefined)
   }
 
-  private syncPeerCount(): void {
-    const count = this.room ? Object.keys(this.room.getPeers()).length : 0
-    if (count === this.peerCount) return
+  private async handleIncoming(wire: WirePayload): Promise<void> {
+    const handlers = this.handlers
+    if (!handlers) return
 
-    this.peerCount = count
-    this.handlers?.onPeerCountChange(count)
+    if (this.cipher && this.cipherContext) {
+      if (typeof wire !== 'string') return
+
+      try {
+        const payload = await this.cipher.decrypt(wire, this.cipherContext)
+        if (payload) handlers.onMessage(payload)
+        else handlers.onError({ code: 'decrypt-failed' })
+      } catch {
+        handlers.onError({ code: 'decrypt-failed' })
+      }
+      return
+    }
+
+    if (typeof wire === 'string') return
+    handlers.onMessage(wire)
+  }
+
+  private syncParticipants(): void {
+    const room = this.room
+    if (!room) return
+
+    const peers: Participant[] = Object.keys(room.getUsers()).map((id) => ({
+      id,
+      displayName: createDefaultDisplayName(id),
+      isSelf: false,
+    }))
+    const participants: Participant[] = [
+      ...(this.selfId
+        ? [
+            {
+              id: this.selfId,
+              displayName: createDefaultDisplayName(this.selfId),
+              isSelf: true,
+            },
+          ]
+        : []),
+      ...peers,
+    ]
+
+    this.handlers?.onParticipantsChange(participants)
   }
 
   private cleanup(): void {
@@ -84,23 +151,24 @@ export class TrysteroChatTransport implements ChatTransport {
     this.handlers = null
     this.action = null
     this.room = null
-    this.peerCount = 0
+    this.selfId = null
+    this.cipherContext = null
   }
 }
 
-function describeRoomError(error: RoomError): string {
+function describeRoomError(error: RoomError): ChatError {
   switch (error.code) {
     case 'relay-failed':
-      return '无法连接信令中继，请检查网络后刷新重试'
+      return { code: 'relay-failed' }
     case 'peer-connect-failed':
-      return '与对方的点对点连接失败，可能受网络限制'
+      return { code: 'peer-connect-failed' }
     case 'identity-failed':
-      return '当前浏览器无法建立安全身份，请更换浏览器后重试'
+      return { code: 'identity-failed' }
     case 'room-full':
-      return '房间人数已满'
+      return { code: 'room-full' }
     case 'decrypt-failed':
-      return '房间握手校验失败，请确认链接完整'
+      return { code: 'decrypt-failed' }
     default:
-      return '连接出现异常，请刷新重试'
+      return { code: 'unknown' }
   }
 }

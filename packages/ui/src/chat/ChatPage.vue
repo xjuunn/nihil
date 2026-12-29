@@ -5,6 +5,7 @@ import type { ChatSession } from '@nihil/application'
 import ChatComposer from './components/ChatComposer.vue'
 import ChatMessage from './components/ChatMessage.vue'
 import { useChat } from './composables/useChat'
+import { formatChatError } from './errorMessage'
 
 const props = defineProps<{ session: ChatSession }>()
 
@@ -14,6 +15,11 @@ const shell = ref<HTMLElement | null>(null)
 const scroller = ref<HTMLElement | null>(null)
 
 const canSend = computed(() => state.value.status === 'connected')
+const errorMessage = computed(() =>
+  state.value.status === 'error' && state.value.error
+    ? formatChatError(state.value.error)
+    : null,
+)
 
 function scrollToBottom(smooth = true) {
   const element = scroller.value
@@ -80,11 +86,11 @@ onMounted(() => {
       </main>
 
       <p
-        v-if="state.status === 'error' && state.error"
+        v-if="errorMessage"
         class="px-5 pb-1 text-center text-xs text-red-300/70 sm:px-7"
         role="alert"
       >
-        {{ state.error }}
+        {{ errorMessage }}
       </p>
 
       <ChatComposer :ready="canSend" :send="handleSend" />

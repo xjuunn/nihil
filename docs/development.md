@@ -73,7 +73,21 @@ npm install
 - 动效保持克制：页面入场、消息入场、发送按钮反馈；不要添加装饰性循环动画。
 - 界面规则以 `docs/design.md` 为准，属于强约束。
 
-## 7. 新增 workspace 的步骤
+## 7. 未来功能扩展约定
+
+后续功能（阅后即焚、最近 N 条、私聊/群聊、人数限制、房间密码、消息加密、媒体消息、引用、撤回、输入/已读状态、通话、防截屏等）必须先按 `docs/architecture.md` 的扩展点落位，不要直接在 UI 中堆逻辑：
+
+- 房间规则：`packages/domain/src/chat/Room.ts` 的 `RoomPolicy` / `ChatRoom`。
+- 消息类型与附件：`packages/domain/src/chat/ChatMessage.ts` 的 `MessageKind` / `MessageAttachment` / `parseChatPayload`。
+- 成员与状态：`Participant` 与 `ChatTransportHandlers.onParticipantsChange` / 可选 `onTyping` / `onReadReceipt`。
+- 错误：domain 的 `ChatErrorCode`；UI 文案只在 `packages/ui/src/chat/errorMessage.ts` 映射。
+- 加密：domain 的 `MessageCipher` 端口；具体算法实现放在 `@nihil/infrastructure`，由 `apps/*` 组合根注入。
+- 保留策略：`RoomPolicy.retention`，由 `ChatSession.append()` 统一处理。
+- 通话、防截屏/录屏：后续新增独立端口，不要扩展 `ChatTransport`。
+
+当前只实现文本消息与默认无限制保留；其他字段是扩展点，不代表功能已经完成。实现任何一项功能时，同步更新 `docs/architecture.md`、`docs/design.md`、`AGENTS.md` 与用户向说明（如涉及）。
+
+## 8. 新增 workspace 的步骤
 
 ### 新增 package
 
@@ -92,7 +106,7 @@ npm install
 4. 若端口不是 `3003`，需在文档中明确说明。
 5. 更新 `README.md`、`docs/architecture.md`、`docs/development.md`、`AGENTS.md`。
 
-## 8. 验证清单
+## 9. 验证清单
 
 提交前至少执行：
 
@@ -103,17 +117,18 @@ npm run build
 
 涉及界面或通信的改动，还应手动或使用浏览器自动化验证：
 
-1. 打开 `http://localhost:3003/` 后 URL 自动带有 `?room=<16 位 ID>`。
-2. 同一 URL 在两个浏览器上下文/设备中打开，可以互相收发消息。
-3. 消息刷新后清空；localStorage、sessionStorage、IndexedDB 没有新增数据。
-4. 控制台没有应用错误。
-5. 移动端 390px、320px 宽度无横向滚动。
-6. 界面符合 `docs/design.md`：全局深色、一体化、无卡片、无多余元素/线条/提示。
-7. 无消息时页面为空白，没有中心指示灯、空状态或“说点什么吧”等文案。
-8. `prefers-reduced-motion` 下功能正常。
-9. 错误状态只显示一行小号错误文字，不出现卡片或边框。
+1. 打开 `http://localhost:3003/` 后 URL 自动带有 `?room=<16 位 ID>`，消息区显示居中的“你加入了房间”系统通知。
+2. 同一 URL 在两个浏览器上下文/设备中打开，双方显示“XXXX 加入了房间”系统通知，可以互相收发消息；对方离开后显示“XXXX 离开了房间”。
+3. 系统通知水平居中、小号弱化文字、无气泡/边框；普通消息左右对齐。
+4. 消息刷新后清空；localStorage、sessionStorage、IndexedDB 没有新增数据。
+5. 控制台没有应用错误。
+6. 移动端 390px、320px 宽度无横向滚动。
+7. 界面符合 `docs/design.md`：全局深色、一体化、无卡片、无多余元素/线条/提示。
+8. 打开房间后只有系统通知，没有中心指示灯、空状态或“说点什么吧”等文案。
+9. `prefers-reduced-motion` 下功能正常。
+10. 错误状态只显示一行小号错误文字，不出现卡片或边框。
 
-## 9. 文档同步流程
+## 10. 文档同步流程
 
 文档与代码必须在同一变更中更新。提交前检查：
 

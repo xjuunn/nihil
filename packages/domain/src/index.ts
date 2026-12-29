@@ -1,3 +1,6 @@
 export * from './chat/ChatMessage'
 export * from './chat/ChatTransport'
+export * from './chat/DisplayName'
+export * from './chat/MessageCipher'
+export * from './chat/Room'
 export * from './chat/RoomId'
