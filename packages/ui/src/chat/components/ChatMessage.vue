@@ -7,8 +7,9 @@ const props = withDefaults(
   defineProps<{
     message: ChatMessageModel
     leaving?: boolean
+    showReceipt?: boolean
   }>(),
-  { leaving: false },
+  { leaving: false, showReceipt: true },
 )
 
 const emit = defineEmits<{ exitComplete: [] }>()
@@ -17,7 +18,7 @@ const root = ref<HTMLElement | null>(null)
 const isSelf = props.message.author === 'self'
 const isSystem = props.message.kind === 'system' || props.message.author === 'system'
 const receipt = computed<'sent' | 'read' | null>(() => {
-  if (!isSelf || isSystem) return null
+  if (!props.showReceipt || !isSelf || isSystem) return null
   if (props.message.status === 'read') return 'read'
   if (props.message.status === 'sent' || props.message.status === 'delivered') return 'sent'
   return null
@@ -140,7 +141,7 @@ onBeforeUnmount(() => {
       </p>
       <svg
         v-if="receipt"
-        class="mb-[5px] h-3.5 w-[18px] shrink-0 text-muted"
+        class="mb-[5px] h-2.5 w-[13px] shrink-0 text-muted opacity-60"
         viewBox="0 0 18 14"
         fill="none"
         stroke="currentColor"

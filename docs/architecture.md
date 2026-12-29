@@ -372,7 +372,7 @@ URL 房间规则：
 | `chat/components/StatusPanel.vue` | 状态面板：小屏底部抽屉、大屏居中弹窗，展示连接方式、状态、成员、房间 ID 与中继地址；显示/隐藏使用 anime.js 动画 |
 | `chat/components/RoomSettingsPanel.vue` | 设置面板：小屏底部抽屉、大屏居中弹窗，提供“我的名字”表单（输入框 + 保存，Enter 提交且 IME 组合期间不提交）与阅后即焚/消息数量单选配置并同步全房间；显示/隐藏使用 anime.js 动画 |
 | `chat/components/ChatComposer.vue` | 输入框、自适应高度、Enter 发送、Shift+Enter 换行、IME 防误触、发送按钮动画与显示/隐藏动画；点击发送按钮不使输入框失焦（不关闭移动端软键盘）；仅在房间内存在其他参与者时由 `ChatPage` 渲染 |
-| `chat/components/ChatMessage.vue` | 单条消息展示与入场/退场动画（`leaving` 触发退场并 emit `exitComplete`，含高度折叠与 gap 抵消）；普通消息左右对齐，系统通知水平居中，发送方自己的文本消息在成功后显示单/双对钩；根节点带 `data-message-id` 供已读观察使用 |
+| `chat/components/ChatMessage.vue` | 单条消息展示与入场/退场动画（`leaving` 触发退场并 emit `exitComplete`，含高度折叠与 gap 抵消）；普通消息左右对齐，系统通知水平居中；仅消息列表最后一条（由 `ChatPage` 传入 `showReceipt`）在发送方成功后显示单/双对钩；根节点带 `data-message-id` 供已读观察使用 |
 | `chat/composables/useChat.ts` | 将 `ChatSession` 的状态订阅、生命周期与 `send` / `updateSettings` / `updateDisplayName` / `markMessagesRead` 接到 Vue |
 | `chat/composables/useReadReceipts.ts` | 监听页面可见性、窗口焦点与消息可视区域，仅在页面活跃且对方消息或系统通知实际可见时调用 `markMessagesRead` |
 | `chat/composables/useContentProtection.ts` | 全局拦截右键、选中、拖拽、复制/剪切、Ctrl/Cmd+A/C/X 与拖入事件，并在 `selectionchange` 时折叠选区；仅放行带 `data-allow-copy` 的分享复制代理节点 |
@@ -387,7 +387,7 @@ URL 房间规则：
 - 顶部 `<nav>` 与输入区随 `hasOtherParticipants` 条件渲染，使用 `<Transition :css="false">` 的 `@enter` / `@leave` 钩子调用 anime.js：`height` 从 `0` 展开到实测高度或折叠回 `0`，配合透明度与 `±4–6px` 位移；动画期间同步过渡消息区 `paddingTop` / `paddingBottom` 并保持滚动贴底，结束后清理内联样式并移除节点；`prefers-reduced-motion` 下跳过动画直接切换。
 - 页面只有顶部 `<nav>` 区域（仅房间内存在其他参与者时渲染，位于消息区上方并占据布局空间，内含 `ChatMenu`）、消息区（含系统通知）、输入区（仅房间内存在其他参与者时显示）、错误文本（仅错误时显示）；房间内只有自己时隐藏顶部 `<nav>`（含菜单按钮）、输入框与发送按钮，消息区保留顶部/底部安全区留白；菜单按钮不绝对覆盖消息区，避免与消息文字重叠；菜单、状态面板与设置面板仅在用户主动打开时出现。
 - 当前没有页眉、常驻状态栏、空状态、中心指示灯、常驻复制按钮、常驻设置按钮、消息气泡、时间戳、分隔线或提示文案；系统通知与菜单/状态/设置面板内功能性文案是唯一允许的提示性文本。
-- 当前消息组件渲染 `message.text` 与发送方状态对钩：系统消息（`kind === 'system'` 或 `author === 'system'`）水平居中、小号弱化文字；普通消息左右对齐；发送方自己的文本消息在 `status` 为 `sent`/`delivered` 时显示单对钩，`read` 时显示双对钩，`sending`/`failed`/`recalled` 不显示；对钩使用低对比 `text-muted`，带 `role="img"` 与 `aria-label="已发送"` / `"已读"`。未来媒体消息、引用、撤回、发送者名称在 UI 层按 `kind` / `sender` / `replyTo` / `status` 分支展示。
+- 当前消息组件渲染 `message.text` 与发送方状态对钩：系统消息（`kind === 'system'` 或 `author === 'system'`）水平居中、小号弱化文字；普通消息左右对齐；仅当消息是 `renderedMessages` 最后一条时由 `ChatPage` 传入 `showReceipt: true`，发送方自己的文本消息在 `status` 为 `sent`/`delivered` 时显示单对钩，`read` 时显示双对钩，`sending`/`failed`/`recalled` 不显示；其余消息不显示对钩；对钩使用小号半透明 `text-muted opacity-60`，带 `role="img"` 与 `aria-label="已发送"` / `"已读"`。未来媒体消息、引用、撤回、发送者名称在 UI 层按 `kind` / `sender` / `replyTo` / `status` 分支展示。
 - `useReadReceipts` 负责已读的浏览器活跃与可视判定：`document.visibilityState === 'visible'` 且 `document.hasFocus()` 时，才把位于消息区可视范围内（可见高度不少于 `min(消息高度, 24px)`）的对方消息与系统通知 id 交给 `ChatSession.markMessagesRead(ids)`；系统通知由应用层本地标记已读并参与阅后即焚计时，但不发送已读回执；监听 `visibilitychange`、`focus`、`pageshow`、消息渲染与 IntersectionObserver 变化。页面在后台、失焦、消息不在可视区域时不标记已读、不发送回执、不启动计时。
 - `useContentProtection` 在 `ChatPage` 挂载时向 `document` 注册捕获阶段事件监听，禁止选中、拖拽、复制/剪切、右键菜单与拖入内容；`style.css` 同时以 `user-select: none`、`-webkit-touch-callout: none`、`-webkit-user-drag: none` 禁用浏览器默认选择与拖拽。`ChatMenu` 的“分享”是唯一例外：临时复制节点带 `data-allow-copy`，复制事件被放行。
 - 具体视觉与动效规范见 `docs/design.md`；所有元素的显示与隐藏都必须使用 anime.js 动画完成（顶部 `<nav>`、输入区使用高度折叠 + 淡入淡出 + 轻位移动画，消息移除使用淡出 + 高度折叠动画），退出动画结束后再移除节点，微动效需轻盈灵动但克制、接近 iOS 效果，并尊重 `prefers-reduced-motion`。
@@ -532,10 +532,10 @@ UI 活跃与可视检测（useReadReceipts）
   → 将截至 messageId 的所有己方文本消息标记为 read（状态不回退）
   → 更新 readerId 对应 Participant.lastReadMessageId
   → 若开启阅后即焚，对新变为已读的己方消息写入 expiresAt = now + burnAfterReadMs 并启动定时器
-  → UI 将对应消息的单对钩切换为双对钩
+  → UI 仅在最后一条消息上将对钩切换为双对钩
 ```
 
-页面在后台、标签页隐藏、窗口失焦、消息未进入可视区域或脚本暂停时不会标记已读、不会发送回执，也不会启动阅后即焚计时（系统通知与对方消息一致）；恢复前台且消息可见后再补发/补记已读。发送方在收到回执前，自己的消息保持 `sent` 单对钩且不参与阅后即焚计时（不写 `expiresAt`、不启动定时器），因此对方未读时不会提前消失。
+页面在后台、标签页隐藏、窗口失焦、消息未进入可视区域或脚本暂停时不会标记已读、不会发送回执，也不会启动阅后即焚计时（系统通知与对方消息一致）；恢复前台且消息可见后再补发/补记已读。发送方在收到回执前，自己的消息保持 `sent`（仅最后一条显示单对钩）且不参与阅后即焚计时（不写 `expiresAt`、不启动定时器），因此对方未读时不会提前消失。
 
 ### 5.5 自动降级到中继
 
@@ -597,7 +597,7 @@ Trystero room.ready 成功，但信令不可用或 P2P 未建立
       → 截至目标消息的己方文本消息 status: 'read'
       → 若 burnAfterReadMs 生效，对新变为已读的己方消息写入 expiresAt = now + burnAfterReadMs
       → syncExpiryTimers 为这些消息启动 setTimeout
-      → 对方未读前消息保持单对钩且永不因阅后即焚提前消失
+      → 对方未读前最后一条消息保持单对钩且永不因阅后即焚提前消失
 
 设置变化
   → applySettings()
@@ -658,7 +658,7 @@ ChatSession 从 state.messages 移除消息（阅后即焚到期 / maxMessages �
 
 | 功能 | 现有扩展点 | 后续落点 |
 | --- | --- | --- |
-| 只保留最近 5/10 条 / 阅后即焚 5/10 秒 / 已读回执（已实现） | `RoomSettings`、`RoomControl`、`ChatMessage.expiresAt`、`MessageDeliveryStatus`、`ChatSession.append()` / `updateSettings()` / `applyReadReceipt()` / `markMessagesRead()`、`ChatTransport.sendControl` / `onControl`、`useReadReceipts` | 已由 `ChatSession` 在已读后计时并移除过期消息、按 `maxMessages` 裁剪，通过加密 `room-settings` 与 `read-receipt` 控制消息同步（含后加入成员）；UI 仅在页面可见、聚焦且消息实际可见时回执并以单/双对钩展示；`RoomPolicy.retention` 保留为静态兼容策略 |
+| 只保留最近 5/10 条 / 阅后即焚 5/10 秒 / 已读回执（已实现） | `RoomSettings`、`RoomControl`、`ChatMessage.expiresAt`、`MessageDeliveryStatus`、`ChatSession.append()` / `updateSettings()` / `applyReadReceipt()` / `markMessagesRead()`、`ChatTransport.sendControl` / `onControl`、`useReadReceipts` | 已由 `ChatSession` 在已读后计时并移除过期消息、按 `maxMessages` 裁剪，通过加密 `room-settings` 与 `read-receipt` 控制消息同步（含后加入成员）；UI 仅在页面可见、聚焦且消息实际可见时回执，并只在最后一条消息上以单/双对钩展示；`RoomPolicy.retention` 保留为静态兼容策略 |
 | 房间人数 / 私聊最多 2 人 / 第三人处理 | `RoomPolicy.maxParticipants`、`Participant[]`、`ChatErrorCode 'room-full'`、`onParticipantsChange` | 传输层把 `maxParticipants` 映射到 Trystero `maxUsers`；处理 `room-full`；必要时清空消息并关闭会话；UI 只通过 `participants` 展示成员 |
 | 私聊 / 群聊 | `RoomKind`、`createPrivateRoom`、`createGroupRoom`、`ChatState.roomKind` | 应用入口根据 URL 或用户选择创建对应 `ChatRoom`；UI 根据 `roomKind` 决定是否展示发送者名称、成员列表等 |
 | 群聊显示发送者名字 | `MessageSender`、`Participant.displayName`、`ChatPayload.sender` | 传输层在载荷中携带发送者显示名；UI 在 `roomKind === 'group'` 时展示 |

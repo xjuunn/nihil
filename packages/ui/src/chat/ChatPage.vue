@@ -392,10 +392,11 @@ onUnmounted(() => {
           aria-label="消息列表"
         >
           <ChatMessage
-            v-for="message in renderedMessages"
+            v-for="(message, index) in renderedMessages"
             :key="message.id"
             :message="message"
             :leaving="leavingMessageIds.has(message.id)"
+            :show-receipt="index === renderedMessages.length - 1"
             @exit-complete="handleMessageExit(message.id)"
           />
         </ol>
