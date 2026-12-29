@@ -36,6 +36,7 @@ onMounted(() => {
 <template>
   <li
     ref="root"
+    :data-message-id="message.id"
     class="flex will-change-transform"
     :class="isSystem ? 'justify-center' : isSelf ? 'justify-end' : 'justify-start'"
     style="opacity: 0"

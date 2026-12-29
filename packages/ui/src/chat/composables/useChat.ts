@@ -20,6 +20,7 @@ export function useChat(session: ChatSession) {
 
   const sendMessage = (text: string) => session.send(text)
   const updateSettings = (settings: RoomSettings) => session.updateSettings(settings)
+  const markMessagesRead = (messageIds: readonly string[]) => session.markMessagesRead(messageIds)
 
-  return { state, sendMessage, updateSettings }
+  return { state, sendMessage, updateSettings, markMessagesRead }
 }

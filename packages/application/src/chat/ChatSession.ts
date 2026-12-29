@@ -143,6 +143,39 @@ export class ChatSession {
     }
   }
 
+  markMessagesRead(messageIds: readonly string[]): void {
+    if (this.disposed || messageIds.length === 0) return
+
+    const requested = new Set(messageIds)
+    const targetIndex = this.state.messages.reduce((latest, message, index) => {
+      if (!requested.has(message.id)) return latest
+      if (message.author !== 'peer' || message.kind === 'system') return latest
+      return index
+    }, -1)
+    if (targetIndex < 0) return
+
+    const now = this.now()
+    const burnAfterReadMs = this.state.settings.burnAfterReadMs
+    let changed = false
+    const messages = this.state.messages.map((message, index) => {
+      if (index > targetIndex) return message
+      if (message.author !== 'peer' || message.kind === 'system') return message
+      if (message.status === 'read') return message
+
+      changed = true
+      const updated: ChatMessage = { ...message, status: 'read' }
+      return burnAfterReadMs !== undefined
+        ? { ...updated, expiresAt: now + burnAfterReadMs }
+        : updated
+    })
+    if (!changed) return
+
+    const targetId = this.state.messages[targetIndex]!.id
+    this.update({ messages })
+    this.syncExpiryTimers(messages, now, false)
+    void this.sendReadReceipt(targetId)
+  }
+
   async updateSettings(settings: RoomSettings): Promise<boolean> {
     if (this.disposed) return false
 
@@ -390,9 +423,6 @@ export class ChatSession {
 
     this.update({ messages })
     this.syncExpiryTimers(messages, now, false)
-    if (message.author === 'peer' && message.kind !== 'system') {
-      void this.sendReadReceipt(message.id)
-    }
   }
 
   private async sendReadReceipt(messageId: string): Promise<void> {
@@ -545,5 +575,5 @@ function settingsEqual(a: RoomSettings, b: RoomSettings): boolean {
 }
 
 function isMessageReadForBurn(message: ChatMessage): boolean {
-  return message.author === 'peer' || message.status === 'read'
+  return message.status === 'read'
 }

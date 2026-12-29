@@ -6,16 +6,19 @@ import ChatComposer from './components/ChatComposer.vue'
 import ChatMenu from './components/ChatMenu.vue'
 import ChatMessage from './components/ChatMessage.vue'
 import { useChat } from './composables/useChat'
+import { useReadReceipts } from './composables/useReadReceipts'
 import { useVisualViewport } from './composables/useVisualViewport'
 import { formatChatError } from './errorMessage'
 
 const props = defineProps<{ session: ChatSession }>()
 
-const { state, sendMessage, updateSettings } = useChat(props.session)
+const { state, sendMessage, updateSettings, markMessagesRead } = useChat(props.session)
 const { height: viewportHeight, style: shellStyle } = useVisualViewport()
 
 const shell = ref<HTMLElement | null>(null)
 const scroller = ref<HTMLElement | null>(null)
+
+useReadReceipts(scroller, () => state.value.messages, markMessagesRead)
 
 const canSend = computed(() => state.value.status === 'connected')
 const errorMessage = computed(() =>
