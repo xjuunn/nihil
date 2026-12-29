@@ -1,2 +1,6 @@
 export * from './browser/RoomUrl'
+export * from './browser/SessionIdentity'
+export * from './chat/FallbackChatTransport'
+export * from './chat/RelayChatTransport'
 export * from './chat/TrysteroChatTransport'
+export * from './crypto/WebCryptoMessageCipher'

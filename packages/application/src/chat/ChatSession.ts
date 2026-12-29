@@ -27,9 +27,12 @@ export interface ChatState {
 export interface ChatSessionOptions {
   readonly createId?: () => string
   readonly now?: () => number
+  readonly leaveGraceMs?: number
 }
 
 type ChatStateListener = (state: ChatState) => void
+
+const DEFAULT_LEAVE_GRACE_MS = 3_000
 
 const FATAL_ERROR_CODES: ReadonlySet<ChatErrorCode> = new Set([
   'decrypt-failed',
@@ -44,10 +47,12 @@ export class ChatSession {
   private readonly listeners = new Set<ChatStateListener>()
   private readonly createId: () => string
   private readonly now: () => number
+  private readonly leaveGraceMs: number
   private started = false
   private joined = false
   private disposed = false
-  private readonly announcedParticipantIds = new Set<string>()
+  private readonly announcedParticipantNames = new Set<string>()
+  private readonly pendingLeaveTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
   constructor(
     private readonly transport: ChatTransport,
@@ -56,6 +61,7 @@ export class ChatSession {
   ) {
     this.createId = options.createId ?? (() => crypto.randomUUID())
     this.now = options.now ?? (() => Date.now())
+    this.leaveGraceMs = options.leaveGraceMs ?? DEFAULT_LEAVE_GRACE_MS
     this.state = {
       status: 'connecting',
       roomKind: room.policy.kind,
@@ -84,7 +90,7 @@ export class ChatSession {
       if (this.disposed) return
       this.joined = true
       this.appendSystemMessage('你加入了房间')
-      this.announceParticipants(this.state.participants)
+      this.syncParticipantNotifications(this.state.participants)
       if (this.state.status === 'connecting') {
         this.update({ status: this.hasPeer() ? 'connected' : 'waiting' })
       }
@@ -126,7 +132,8 @@ export class ChatSession {
     if (this.disposed) return
     this.disposed = true
     this.joined = false
-    this.announcedParticipantIds.clear()
+    this.clearPendingLeaveTimers()
+    this.announcedParticipantNames.clear()
     this.listeners.clear()
     await this.transport.leave()
   }
@@ -144,7 +151,6 @@ export class ChatSession {
     onParticipantsChange: (participants) => {
       if (this.disposed) return
 
-      const previous = this.state.participants
       const next = participants.map((participant) => ({ ...participant }))
 
       if (next.some((participant) => !participant.isSelf)) {
@@ -156,7 +162,7 @@ export class ChatSession {
         })
       }
 
-      if (this.joined) this.syncParticipantNotifications(previous, next)
+      if (this.joined) this.syncParticipantNotifications(next)
     },
     onError: (error) => {
       if (this.disposed) return
@@ -188,31 +194,46 @@ export class ChatSession {
     this.append(createChatMessage(payload, 'system', 'delivered'))
   }
 
-  private announceParticipants(participants: readonly Participant[]): void {
+  private syncParticipantNotifications(participants: readonly Participant[]): void {
+    const currentNames = new Set<string>()
     for (const participant of participants) {
       if (participant.isSelf) continue
-      if (this.announcedParticipantIds.has(participant.id)) continue
+      currentNames.add(this.participantName(participant))
+    }
 
-      this.announcedParticipantIds.add(participant.id)
-      this.appendSystemMessage(`${this.participantName(participant)} 加入了房间`)
+    for (const [name, timer] of this.pendingLeaveTimers) {
+      if (!currentNames.has(name)) continue
+      clearTimeout(timer)
+      this.pendingLeaveTimers.delete(name)
+    }
+
+    for (const name of currentNames) {
+      if (this.announcedParticipantNames.has(name)) continue
+      this.announcedParticipantNames.add(name)
+      this.appendSystemMessage(`${name} 加入了房间`)
+    }
+
+    for (const name of [...this.announcedParticipantNames]) {
+      if (currentNames.has(name) || this.pendingLeaveTimers.has(name)) continue
+      this.scheduleLeaveNotification(name)
     }
   }
 
-  private syncParticipantNotifications(
-    previous: readonly Participant[],
-    next: readonly Participant[],
-  ): void {
-    const nextIds = new Set(next.map((participant) => participant.id))
+  private scheduleLeaveNotification(name: string): void {
+    const timer = setTimeout(() => {
+      this.pendingLeaveTimers.delete(name)
+      if (this.disposed || !this.joined) return
+      if (!this.announcedParticipantNames.delete(name)) return
 
-    for (const participant of previous) {
-      if (participant.isSelf) continue
-      if (nextIds.has(participant.id)) continue
-      if (!this.announcedParticipantIds.delete(participant.id)) continue
+      this.appendSystemMessage(`${name} 离开了房间`)
+    }, this.leaveGraceMs)
 
-      this.appendSystemMessage(`${this.participantName(participant)} 离开了房间`)
-    }
+    this.pendingLeaveTimers.set(name, timer)
+  }
 
-    this.announceParticipants(next)
+  private clearPendingLeaveTimers(): void {
+    for (const timer of this.pendingLeaveTimers.values()) clearTimeout(timer)
+    this.pendingLeaveTimers.clear()
   }
 
   private participantName(participant: Participant): string {

@@ -9,18 +9,22 @@
 - 只实现 Web 端，默认端口 `3003`。
 - 核心功能放在 `packages/*`，便于未来桌面端和手机端复用。
 - 使用 DDD 分层，保证领域逻辑与 Vue、Trystero、浏览器平台解耦。
-- 不依赖后端、数据库、账号体系或聊天记录持久化。
+- 默认不依赖自建后端、账号体系或聊天记录持久化；当 WebRTC P2P 不可用时，自动降级到 Vercel Function + Upstash/Vercel KV 的 `/api/relay` 密文中继。
 - 界面为全局深色、一体化、极简，不提供浅色主题。
-- 当前实现文本消息与本地系统通知（加入/离开房间）；房间策略、消息模型、传输端口和加密端口已为后续功能预留扩展点。
+- 当前实现文本消息、本地系统通知（加入/离开房间）、应用层 AES-GCM 端到端加密与 P2P/中继自动降级；房间策略、消息模型、传输端口和加密端口已为后续功能预留扩展点。
 
-未来目标包括：阅后即焚、只保留最近 N 条消息、私聊/群聊、房间人数限制、房间密码、消息加密、图片/视频/语音/文件/表情、引用、撤回、输入状态、已读状态、语音/视频通话、防截屏/录屏等。这些能力不需要推翻现有架构，按 `docs/architecture.md` 的扩展点逐步接入。
+未来目标包括：阅后即焚、只保留最近 N 条消息、私聊/群聊、房间人数限制、房间密码、图片/视频/语音/文件/表情、引用、撤回、输入状态、已读状态、语音/视频通话、防截屏/录屏等。这些能力不需要推翻现有架构，按本文档的扩展点逐步接入。
 
 ## 2. Monorepo 布局
 
 ```text
 .
+├── api/
+│   └── relay.ts             # Vercel Function：/api/relay 入口
 ├── apps/
-│   ├── web/                 # @nihil/web：Vue 3 + Vite，当前唯一实现
+│   ├── web/
+│   │   ├── server/relay.ts  # /api/relay 的 Web Standard handler 与存储适配
+│   │   └── src/             # Vue 3 + Vite，组合根与平台入口
 │   ├── desktop/             # 占位，后续接入 Tauri / Electron
 │   └── mobile/              # 占位，后续接入 Capacitor / 原生 WebView
 ├── packages/
@@ -32,7 +36,8 @@
 ├── AGENTS.md
 ├── README.md
 ├── package.json
-└── tsconfig.base.json
+├── tsconfig.base.json
+└── vercel.json              # Vercel 构建输出与 Function 配置
 ```
 
 使用 npm workspaces 管理，内部包通过 `exports` 直接导出 TypeScript 源码，不单独构建产物，由应用端 Vite 编译。
@@ -67,6 +72,7 @@
 - `@nihil/ui`：依赖 `@nihil/application`、`@nihil/domain`、Vue、anime.js；**禁止依赖 `@nihil/infrastructure`**。
 - `@nihil/web`：组合根，依赖 domain、application、infrastructure、ui，负责依赖装配与平台启动。
 - 禁止跨层直接调用：组件不直接调用 Trystero，应用层不引用 Vue，领域层不引用平台 UI。
+- `/api/relay` 的服务端协议与存储适配位于 `apps/web/server/relay.ts`；根目录 `api/relay.ts` 只做 Vercel Function 入口，不承载业务逻辑。
 
 ## 4. 各层职责
 
@@ -149,7 +155,7 @@ interface ChatRoom {
 
 - `createPrivateRoom(id, password?)`：`kind: 'private'`，策略中声明 `maxParticipants: 2`。
 - `createGroupRoom(id, policy?)`：`kind: 'group'`，可设置人数上限与保留策略。
-- `Participant.displayName` 当前由 `createDefaultDisplayName(id)` 基于 id 生成 4 位字符（字符集排除易混淆的 `I/O/0/1`），保证同一参与者在双方看到相同的临时名字；后续改名功能只需覆盖 `Participant.displayName` 并通过成员/消息载荷同步。
+- `Participant.displayName` 默认由会话级随机客户端 ID 通过 `createDefaultDisplayName` 生成 4 位字符（字符集排除易混淆的 `I/O/0/1`）。组合根把随机客户端 ID 与显示名保存在 `sessionStorage` 的 `nihil:session-identity:v1`，同一标签页刷新复用同一名字；P2P 通过独立的 `presence` 动作交换显示名，中继通过 `poll` 载荷携带显示名，缺失时才用 `createDefaultDisplayName(id)` 兜底。后续改名功能只需覆盖 `Participant.displayName` 并通过成员/消息载荷同步。
 - `RoomPolicy.maxParticipants` 目前只是策略建模；容量拒绝与第三人处理尚未启用，避免影响现有连接与刷新行为。后续在传输层映射到 Trystero 的 `maxUsers`，并配合 `room-full` 错误与成员事件处理。
 - `RoomPolicy.retention` 由应用层读取：`maxMessages` 限制内存中的最近消息数，`ttlMs` 为消息写入 `expiresAt` 并在追加时清理过期消息。默认不设置，当前行为保持不限制。
 - `ChatRoom.password` 当前没有 UI 输入入口；设置后会作为 Trystero 房间密码参与发现加密。后续由应用入口的密码门控流程创建带密码的 `ChatRoom`。
@@ -187,8 +193,10 @@ interface MessageCipher {
 ```
 
 - `CipherContext` 包含 `roomId` 与可选 `password`，用于派生密钥。
-- 当前没有实现具体加密算法，`TrysteroChatTransport` 未注入 cipher 时仍直接发送 `ChatPayload`，由 WebRTC DTLS 提供传输加密。
-- 后续实现 Web Crypto 适配器后，在组合根注入 `new TrysteroChatTransport(new WebCryptoMessageCipher())` 即可启用发送前加密、接收后解密。
+- `WebCryptoMessageCipher` 已实现具体算法：HKDF-SHA256 从 `${roomId}\0${password ?? ''}` 派生 AES-GCM 256 位密钥，每次加密使用随机 12 字节 IV，AAD 为 `roomId`；密文格式为 `<base64url(iv)>.<base64url(ciphertext)>`。
+- 组合根同时向 `TrysteroChatTransport` 与 `RelayChatTransport` 注入同一个 cipher，P2P 与中继路径都先加密再发送，接收端解密后再校验 `ChatPayload`。
+- 无密码时密钥仅由房间 ID 派生，知道完整房间链接的人可以解密；不要把密码写入 URL、日志或本地存储。
+- 中继服务端只转发密文字符串。客户端用 `base64url(SHA-256('nihil/relay/room/v1\0' + roomId))` 派生中继房间 ID，服务端拿不到原始 `roomId`。
 
 ### 4.2 `@nihil/application`
 
@@ -209,7 +217,7 @@ interface ChatState {
 构造参数：
 
 ```ts
-new ChatSession(transport, room, { createId?, now? })
+new ChatSession(transport, room, { createId?, now?, leaveGraceMs? })
 ```
 
 职责：
@@ -220,10 +228,10 @@ new ChatSession(transport, room, { createId?, now? })
   - 清洗文本，生成 `kind: 'text'` 的 `ChatPayload`，附带发送者 id（若已从参与者中获得自身 id）。
   - 先追加状态为 `sending` 的本地消息，再调用传输端口。
   - 发送成功后状态更新为 `sent`；失败时标记为 `failed`，错误码为 `send-failed`，并返回 `false`（输入框保留草稿）。
-- `disconnect()`：标记销毁、清空监听并离开房间。
+- `disconnect()`：标记销毁、清除待确认的离开定时器、清空监听并离开房间。
 - 处理传输回调：
   - `onMessage`：校验载荷、按 `id` 去重、追加 `author: 'peer'` 的消息。
-  - `onParticipantsChange`：更新参与者列表；存在非自身成员时为 `connected`，否则回到 `waiting`（若当前为 `error` 则保持 `error`）。加入成功后按参与者 id 做差异比较：新增非自身成员追加“XXXX 加入了房间”，已宣布成员消失追加“XXXX 离开了房间”；名字取 `Participant.displayName`，缺失时用 `createDefaultDisplayName(id)` 兜底。
+  - `onParticipantsChange`：更新参与者列表；存在非自身成员时为 `connected`，否则回到 `waiting`（若当前为 `error` 则保持 `error`）。加入成功后按显示名做差异比较：新名字追加“XXXX 加入了房间”；已宣布名字消失后进入 `3000ms` 离开确认，期间同名成员重新出现则取消离开通知，超时才追加“XXXX 离开了房间”。名字取 `Participant.displayName`，缺失时用 `createDefaultDisplayName(id)` 兜底。
   - 系统通知只保存在本地内存消息列表，不通过传输端口发送；双方各自根据成员变化生成通知。
   - `onError`：无对端时记录错误；有对端时忽略非致命错误，`decrypt-failed`、`encryption-failed`、`room-full`、`password-required`、`invalid-room` 仍会进入错误状态。
   - `onTyping` / `onReadReceipt`：更新对应参与者的 `typing` / `lastReadMessageId`，供后续 UI 使用。
@@ -239,27 +247,49 @@ new ChatSession(transport, room, { createId?, now? })
 
 | 文件 | 职责 |
 | --- | --- |
-| `chat/TrysteroChatTransport.ts` | 实现 `ChatTransport`，封装 Trystero 的 `joinRoom`、`makeAction`、事件订阅、可选加密与清理 |
+| `chat/TrysteroChatTransport.ts` | 实现 `ChatTransport`，封装 Trystero 的 `joinRoom`、`makeAction`、事件订阅、加密与清理 |
+| `chat/RelayChatTransport.ts` | 实现 `/api/relay` 的 HTTP 轮询传输、密文发送、模式监听与离开清理 |
+| `chat/FallbackChatTransport.ts` | 组合 P2P 主传输与中继备用传输，负责超时/错误自动降级 |
+| `crypto/WebCryptoMessageCipher.ts` | 实现 `MessageCipher`，使用 Web Crypto AES-GCM + HKDF-SHA256 |
+| `crypto/base64url.ts` | 无填充 Base64URL 编解码 |
+| `relay/RelayRoom.ts` | 从原始 `roomId` 派生哈希后的中继房间 ID |
 | `browser/RoomUrl.ts` | 从 URL 读取或生成房间 ID，并通过 `history.replaceState` 写入 `?room=...` |
+| `browser/SessionIdentity.ts` | 在 `sessionStorage` 中加载或创建会话级客户端 ID 与 4 位显示名 |
 
 Trystero 接入细节：
 
 - 应用标识：`APP_ID = 'nihil.app/chat'`。
-- 身份策略：`identity: 'none'`，不持久化用户身份。
+- 身份策略：`identity: 'none'`，不持久化 Trystero 用户身份；会话级显示名通过独立的 `presence` 动作交换，不改变 Trystero 身份策略。
 - 中继：通过 `relayConfig.urls` 使用一组公共 Nostr 中继；具体列表维护在 `TrysteroChatTransport.ts`。
 - 消息动作：`room.makeAction<ChatPayload | string>('message')`。
-  - 未注入 cipher 时发送 `ChatPayload` 对象。
-  - 注入 cipher 时发送加密后的字符串，接收端解密后再交给 `ChatSession`。
+  - 生产组合根始终注入 cipher，发送前加密为字符串，接收端解密后再交给 `ChatSession`。
+  - 未注入 cipher 时保留直接发送 `ChatPayload` 的兼容路径，仅用于测试或降级排查。
+- 显示名动作：`room.makeAction<{ displayName: string }>('presence')`，加入后广播、对端加入时定向发送，接收端校验长度后写入成员列表；显示名未到达前该成员暂不进入 `Participant[]`，`2000ms` 后仍未收到则回退到 `createDefaultDisplayName(userId)`。
 - 房间配置：`join(room, handlers)` 接收完整 `ChatRoom`；`room.password` 会传给 Trystero 的 `password`。`policy.maxParticipants` 暂未映射到 `maxUsers`。
-- 参与者：通过 `room.getSelf()` 获取自身 userId，通过 `room.getUsers()` 获取去重后的其他成员；`onPeerJoin` / `onPeerLeave` 时重新同步 `Participant[]`。当前为每个参与者填充 `displayName: createDefaultDisplayName(userId)` 作为临时 4 位名字。
+- 参与者：通过 `room.getSelf()` 获取自身 userId，通过 `room.getUsers()` 获取去重后的其他成员；`onPeerJoin` / `onPeerLeave` 时重新同步 `Participant[]`。自身显示名来自组合根注入的会话身份，其他成员显示名来自 `presence` 动作。
 - 生命周期：
   1. `join()` 开始时先 `leave()` 清理旧会话。
   2. `joinRoom(config, room.id)`。
-  3. 创建消息动作并订阅 `onMessage`、`onPeerJoin`、`onPeerLeave`、`onError`。
+  3. 创建消息动作与 presence 动作，并订阅 `onMessage`、`onPeerJoin`、`onPeerLeave`、`onError`。
   4. 等待 `room.ready` 并获取自身 id；失败时清理订阅并 `room.leave()`。
-  5. `leave()` 时取消订阅并调用 `room.leave()`。
+  5. 广播自身显示名；`leave()` 时取消订阅、清除显示名定时器并调用 `room.leave()`。
 - 错误映射：将 Trystero 的 `RoomError.code` 映射为 `ChatError`，不生成中文 UI 文案。
-- 当前未实现 `MessageCipher` 的具体适配器。
+
+自动降级与中继传输：
+
+- `FallbackChatTransport` 组合 `TrysteroChatTransport`（主）与 `RelayChatTransport`（备）。加入时并行初始化：P2P 加入成功后即返回，中继以 `4000ms` 间隔 standby 轮询，便于在 P2P 失败时快速切换。中继初始或后续 poll 失败会继续重试，连续 3 次失败才上报 `relay-failed`。
+- 当 P2P 未出现对端而中继已看到双方时，等待 `5000ms` 宽限期后调用中继 `activate`；P2P 报错或发送失败时立即切换；P2P 在宽限期内出现对端则保持 P2P。
+- 切换到中继后，`ChatSession` 改用中继成员列表，同时离开主传输以释放信令连接；中继模式下以 `1000ms` 间隔轮询。
+- 可降级错误（`relay-failed`、`peer-connect-failed`、`identity-failed` 等）在备用通道可用时被吞掉；切换失败且没有 P2P 对端时上报 `relay-failed`。`decrypt-failed`、`encryption-failed`、`room-full`、`password-required`、`invalid-room`、`send-failed` 不触发降级。
+- `/api/relay` 不可用不影响 P2P；Vercel 生产/预览环境未配置 KV 时返回 503。
+
+中继协议与服务端：
+
+- 客户端 `POST /api/relay`，`action` 支持 `poll`、`send`、`activate`、`leave`；`GET /api/relay` 为健康检查；支持 CORS `*`。
+- 请求体约束：房间 ID 为 16–128 位 Base64URL（客户端已哈希）、client ID 为 8–128 位、显示名不超过 64 字符、密文 payload 不超过 65536 字符、请求体不超过 96 KiB。
+- 服务端限制：每房间最多 64 个客户端、每收件箱最多 100 条密文、客户端超时 10s、收件箱 TTL 180s、房间哈希 TTL 24h、中继模式 TTL 600s。64 人上限只是资源保护，不等同于 `RoomPolicy.maxParticipants`。
+- `apps/web/server/relay.ts` 提供 Web Standard handler 与存储适配；本地 Vite dev/preview 使用内存 store；Vercel 生产/预览通过 Upstash REST 或 Vercel KV REST 存储，环境变量为 `UPSTASH_REDIS_REST_URL`/`UPSTASH_REDIS_REST_TOKEN` 或 `KV_REST_API_URL`/`KV_REST_API_TOKEN`。
+- 中继只保存哈希后的房间 ID、随机客户端 ID、4 位显示名、时间戳与密文；不保存明文消息、原始房间 ID、密钥或聊天历史。客户端使用 `sessionStorage` 中同一会话的客户端 ID 与显示名，刷新后同一客户端 ID 直接覆盖旧记录，避免中继残留重复成员。
 
 URL 房间规则：
 
@@ -298,16 +328,26 @@ URL 房间规则：
 
 ```ts
 const room = createPrivateRoom(resolveRoomIdFromUrl())
-const session = new ChatSession(new TrysteroChatTransport(), room)
+const identity = loadOrCreateSessionIdentity()
+const cipher = new WebCryptoMessageCipher()
+const transport = new FallbackChatTransport(
+  new TrysteroChatTransport(cipher, { displayName: identity.displayName }),
+  new RelayChatTransport(cipher, {
+    createId: () => identity.clientId,
+    displayName: identity.displayName,
+  }),
+)
+const session = new ChatSession(transport, room)
 ```
 
-然后把 `session` 传给 `ChatPage`。`apps/web/src/main.ts` 只负责导入 `@nihil/ui/style.css`、挂载根组件。
+然后把 `session` 传给 `ChatPage`。`apps/web/src/main.ts` 只负责导入 `@nihil/ui/style.css`、挂载根组件。`apps/web/server/relay.ts` 同时被 Vite 中继插件与根 `api/relay.ts` 复用。
 
 Vite 配置：
 
 - `server.port = 3003`，`strictPort = true`。
 - `preview.port = 3003`，`strictPort = true`。
-- 插件：`@vitejs/plugin-vue`、`@tailwindcss/vite`。
+- 插件：`@vitejs/plugin-vue`、`@tailwindcss/vite`、本地 `nihil-relay` 中继插件。
+- `nihil-relay` 在 dev/preview 挂载 `/api/relay` 中间件，使用内存 store，便于本地验证降级。
 - 别名：`@` 指向 `apps/web/src`。
 
 `apps/desktop` 与 `apps/mobile` 目前只有说明文档，没有可执行代码。
@@ -323,15 +363,22 @@ Vite 配置：
       → URL 无 room 或非法：生成 12 字节随机 ID，history.replaceState 写入 ?room=...
       → URL 已有合法 room：复用
   → createPrivateRoom(roomId)（策略声明 private / maxParticipants: 2）
-  → new ChatSession(new TrysteroChatTransport(), room)
+  → loadOrCreateSessionIdentity()
+      → sessionStorage 读取 nihil:session-identity:v1
+      → 缺失/非法时生成随机 clientId 与 createDefaultDisplayName(clientId) 并写回
+  → new WebCryptoMessageCipher()
+  → new FallbackChatTransport(
+      new TrysteroChatTransport(cipher, { displayName }),
+      new RelayChatTransport(cipher, { createId: () => clientId, displayName }),
+    )
+  → new ChatSession(transport, room)
   → 挂载 ChatPage
   → useChat onMounted：订阅状态，调用 session.connect()
-  → TrysteroChatTransport.join(room, handlers)
-      → leave() 清理旧会话
-      → joinRoom({ appId, identity: 'none', password, relayConfig }, room.id)
-      → makeAction('message') 并订阅事件
-      → await room.ready；getSelf() 获取自身 userId
-      → onParticipantsChange([self])
+  → FallbackChatTransport.join(room, handlers)
+      → 并行调用 TrysteroChatTransport.join() 与 RelayChatTransport.join()
+      → Trystero: joinRoom({ appId, identity: 'none', password, relayConfig }, room.id)，订阅事件并 await room.ready，广播 presence
+      → 中继: 派生哈希房间 ID，POST poll 注册成员（携带 clientId 与 displayName）并开始 standby 轮询
+      → P2P 加入成功即返回；中继初始 poll 失败自动重试，不阻塞 P2P
   → ChatSession 状态：connecting → waiting（无对端）
   → 追加本地系统消息“你加入了房间”
   → 若已有其他成员，追加“XXXX 加入了房间”
@@ -342,14 +389,15 @@ Vite 配置：
 ```text
 Trystero 发现并连接对端
   → room.onPeerJoin
-  → transport 通过 getUsers() + selfId 重新构建 Participant[]
+  → transport 发送 presence（定向到新对端），并等待/接收对端显示名
+  → transport 通过 getUsers() + selfId + 已知显示名重新构建 Participant[]
   → ChatSession.onParticipantsChange(participants)
   → 存在非自身成员 → state.status = 'connected'
-  → 对比参与者列表：新成员 → 追加“XXXX 加入了房间”；离开成员 → 追加“XXXX 离开了房间”
+  → 按显示名对比：新名字 → 追加“XXXX 加入了房间”；名字消失 → 启动 3000ms 离开确认
   → ChatComposer 的发送按钮可用
 ```
 
-对端离开时同理，非自身成员为空后状态回到 `waiting`，并在消息流中追加“XXXX 离开了房间”。由于依赖底层连接检测，状态变化可能有几秒延迟。系统通知不通过网络同步，由双方各自的成员变化事件生成。
+对端离开时同理，非自身成员为空后状态回到 `waiting`；显示名在 `3000ms` 宽限内重新出现时取消离开通知，否则追加“XXXX 离开了房间”。由于依赖底层连接检测，状态变化可能有几秒延迟。连续刷新时，同一标签页复用同一显示名，且同一名字的加入/离开会被合并，不会产生大量重复通知。系统通知不通过网络同步，由双方各自的成员变化事件生成。
 
 ### 5.3 发送消息
 
@@ -363,8 +411,8 @@ ChatComposer.submit()
       → 构造 ChatPayload { id, kind: 'text', text, sentAt, sender? }
       → 追加本地 ChatMessage（author: 'self', status: 'sending'）
       → transport.send(payload)
-          → 可选：cipher.encrypt(payload, { roomId, password })
-          → action.send(wire)
+          → P2P：cipher.encrypt(payload, { roomId, password }) → action.send(wire)
+          → 中继：cipher.encrypt(payload, { roomId, password }) → POST /api/relay { action: 'send', payload: wire }
       → 成功：消息状态 sent；失败：消息状态 failed、错误 send-failed、返回 false
   → 成功时清空输入框、恢复高度、发送按钮动画
   → 消息列表变化触发滚动到底部
@@ -373,9 +421,9 @@ ChatComposer.submit()
 ### 5.4 接收消息
 
 ```text
-Trystero action.onMessage(wire)
-  → TrysteroChatTransport.handleIncoming(wire)
-      → 可选：cipher.decrypt(wire, { roomId, password })
+Trystero action.onMessage(wire) 或 RelayChatTransport 轮询到 messages
+  → transport.handleIncoming(wire)
+      → cipher.decrypt(wire, { roomId, password })
   → ChatSession.onMessage(payload)
   → parseChatPayload(payload) 校验
   → 按 id 去重
@@ -383,6 +431,21 @@ Trystero action.onMessage(wire)
   → Vue 响应式更新 → ChatMessage 入场动画
   → 滚动到底部
 ```
+
+### 5.5 自动降级到中继
+
+```text
+Trystero room.ready 成功，但信令不可用或 P2P 未建立
+  → RelayChatTransport 以 4s 间隔 standby poll，中继成员列表包含双方
+  → FallbackChatTransport 等待 5s 宽限期，P2P 仍无对端
+  → RelayChatTransport.activate()：POST /api/relay { action: 'activate' }
+  → 服务端为房间写入 relay 模式（TTL 600s）
+  → 本端立即 adoptRelay()；对端在下一次 poll 看到 mode: 'relay' 后 adoptRelay()
+  → ChatSession.onParticipantsChange(中继成员) 生成加入通知
+  → Fallback 离开主传输；后续消息经 /api/relay 轮询与密文收发
+```
+
+中继模式由任意一方激活后对整个（哈希）房间生效；双方都使用同一原始房间链接，因此派生出相同密钥与中继房间 ID。模式过期前轮询会续期；双方都离开后房间状态自动清理。
 
 ## 6. 未来功能适配表
 
@@ -392,11 +455,12 @@ Trystero action.onMessage(wire)
 | 房间人数 / 私聊最多 2 人 / 第三人处理 | `RoomPolicy.maxParticipants`、`Participant[]`、`ChatErrorCode 'room-full'`、`onParticipantsChange` | 传输层把 `maxParticipants` 映射到 Trystero `maxUsers`；处理 `room-full`；必要时清空消息并关闭会话；UI 只通过 `participants` 展示成员 |
 | 私聊 / 群聊 | `RoomKind`、`createPrivateRoom`、`createGroupRoom`、`ChatState.roomKind` | 应用入口根据 URL 或用户选择创建对应 `ChatRoom`；UI 根据 `roomKind` 决定是否展示发送者名称、成员列表等 |
 | 群聊显示发送者名字 | `MessageSender`、`Participant.displayName`、`ChatPayload.sender` | 传输层在载荷中携带发送者显示名；UI 在 `roomKind === 'group'` 时展示 |
-| 系统通知 / 临时名字 / 改名 | `MessageKind 'system'`、`author 'system'`、`createDefaultDisplayName`、`Participant.displayName` | 当前由 `ChatSession` 本地生成加入/离开通知；改名功能通过更新 `Participant.displayName` 并同步成员/消息载荷实现 |
+| 系统通知 / 显示名 / 改名 | `MessageKind 'system'`、`author 'system'`、`createDefaultDisplayName`、`Participant.displayName` | 当前由 `ChatSession` 本地生成加入/离开通知，按显示名去重并延迟确认离开；改名功能通过更新 `Participant.displayName` 并同步成员/消息载荷实现 |
 | 图片 / 视频 / 语音 / 文件 / 表情 | `MessageKind`、`MessageAttachment`、`ChatPayload.attachment`、`parseChatPayload` | 定义媒体上传/下载端口（二进制传输），在基础设施实现加密分片传输；UI 按 `kind` 渲染对应组件 |
-| 发送前加密 / 接收后解密 | `MessageCipher` 端口、`CipherContext { roomId, password? }`、`TrysteroChatTransport` 可选注入 cipher | 在 `@nihil/infrastructure` 实现 Web Crypto 适配器；组合根注入；对媒体二进制同样使用加密端口 |
+| 发送前加密 / 接收后解密 | `MessageCipher` 端口、`CipherContext { roomId, password? }`、`WebCryptoMessageCipher` | 已由 `WebCryptoMessageCipher` 实现并注入 P2P 与中继传输；后续媒体二进制复用同一 cipher |
+| P2P 失败自动降级 | `FallbackChatTransport`、`RelayChatTransport`、`apps/web/server/relay.ts` | 已实现 standby 轮询、宽限切换与中继激活；后续新增协议动作时同步更新客户端、服务端与文档 |
 | 房间密码 / 进入前输入密码 | `ChatRoom.password`、`RoomPolicy.passwordRequired`、`ChatErrorCode 'password-required'` | 应用入口增加密码门控流程，创建带密码的 `ChatRoom`；Trystero 已支持 `password` 参数；UI 增加进入前密码页/弹层时需同步更新设计文档 |
-| 不缓存聊天痕迹 | 消息只在 `ChatSession` 内存数组；`retention` 可限制数量/TTL | 保持不写入 localStorage/sessionStorage/IndexedDB；加密与媒体缓存同样只能存在内存中 |
+| 不缓存聊天痕迹 | 消息只在 `ChatSession` 内存数组；`retention` 可限制数量/TTL | 除 `sessionStorage` 的会话身份键（随机客户端 ID 与显示名）外，不写入 localStorage/IndexedDB；加密、消息与媒体缓存同样只能存在内存中 |
 | 语音 / 视频通话 | 建议新增独立 `CallTransport` 领域端口，不要污染 `ChatTransport` | 在基础设施用 Trystero `addStream` / `onPeerStream` 实现；在应用层新增 `CallSession`；UI 后续接入 |
 | 防截屏 / 防录屏 | 平台能力端口（例如 `ScreenProtection`），由桌面端/手机端实现 | Web 无法可靠阻止系统截屏/录屏；在 `apps/desktop` / `apps/mobile` 或对应基础设施实现，并由应用入口注入 |
 | 消息引用 | `ChatMessage.replyTo`、`ChatPayload.replyTo`、`MessageReply` | 发送时带上被引用消息 id/预览；UI 在消息上方展示引用块（需更新设计文档） |
@@ -406,14 +470,15 @@ Trystero action.onMessage(wire)
 ## 7. 隐私与安全边界
 
 - 聊天记录只保存在 `ChatSession` 的内存数组中；刷新页面即丢失，不向新加入者重放。
-- 不写入 localStorage、sessionStorage、IndexedDB，不设置 Cookie，不使用账号或分析服务。
-- Trystero 使用 `identity: 'none'`，不持久化用户身份。
-- 消息通过 WebRTC DataChannel 传输，端到端加密由 WebRTC DTLS 提供。
-- 连接建立前的信令与加密握手会经过公共 Nostr 中继；中继无法读取消息内容，但可以看到连接元数据。
-- 当前未配置 TURN 服务器；双方都处于严格 NAT/防火墙后时可能无法直连。生产环境可在 `TrysteroChatTransport` 中通过 `turnConfig` 配置 TURN。
-- 浏览器要求安全上下文：本地使用 `localhost`，线上必须 HTTPS。
-- 知道完整房间链接的人即可加入房间；房间 ID 使用安全随机数，不应改为可预测值。
-- `MessageCipher` 目前只有端口定义，未实现具体算法；在实现之前不要对外宣称“应用层端到端加密已启用”。
+- 仅允许在 `sessionStorage` 中保存一个会话级身份键（随机客户端 ID 与 4 位显示名），用于刷新后保持同一名字并避免中继出现重复成员；关闭标签页即清除，不得写入房间 ID、密码、消息、密钥或聊天记录。不写入 localStorage、IndexedDB，不设置 Cookie，不使用账号或分析服务。
+- Trystero 使用 `identity: 'none'`，不持久化 Trystero 用户身份；会话级显示名通过独立 presence 动作交换。
+- 消息在 P2P 与中继路径都先经过 `WebCryptoMessageCipher` 做应用层 AES-GCM 端到端加密；WebRTC 额外提供 DTLS。无密码时密钥由房间 ID 派生，知道完整房间链接的人可以解密。
+- 公共 Nostr 中继只负责信令交换，可以看到连接元数据，但无法读取消息内容；`/api/relay` 只看到哈希后的房间 ID、随机客户端 ID、4 位显示名、时间戳与密文，不保存明文消息、原始房间 ID、密钥或聊天历史。
+- `/api/relay` 仅作为 P2P 失败时的备用通道，使用 Upstash/Vercel KV 临时保存成员与密文收件箱（客户端超时 10s、收件箱 TTL 180s）；Vercel 与 Upstash 可见客户端 IP 和请求元数据，不要对外宣称“完全匿名”。
+- 当前未配置 TURN；`/api/relay` 仍依赖部署可用性，不要对外宣称“任何网络环境都能连接”。生产环境可在 `TrysteroChatTransport` 中通过 `turnConfig` 配置 TURN。
+- 浏览器要求安全上下文：本地使用 `localhost`，线上必须 HTTPS（Web Crypto 与 WebRTC 需要安全上下文）。
+- 房间 ID 使用安全随机数，不应改为可预测值；不要把密码写入 URL、日志或本地存储。
+- Vercel 生产/预览环境必须配置 Upstash/Vercel KV；未配置时 `/api/relay` 返回 503，P2P 仍可工作。
 - 防截屏/防录屏在 Web 端无法保证，不要对外宣称 Web 端具备该能力。
 
 ## 8. 扩展方式
@@ -430,7 +495,7 @@ Trystero action.onMessage(wire)
 1. 在 `RoomPolicy` / `ChatRoom` 中增加策略字段。
 2. 在 `ChatSession` 读取策略（如 retention）或在传输层映射（如 maxUsers/password）。
 3. 在组合根决定如何创建房间（URL、密码门控、群聊选择等）。
-4. 更新本文档、`AGENTS.md` 与 `README.md` 的隐私说明（如涉及）。
+4. 更新本文档、`AGENTS.md` 与 `docs/development.md` 的隐私/部署说明；`README.md` 保持 3 行不变。
 
 ### 新增平台能力（通话、防截屏等）
 
@@ -438,6 +503,13 @@ Trystero action.onMessage(wire)
 2. 在 `@nihil/infrastructure` 或对应 app 中实现平台适配。
 3. 在应用层新增用例（如 `CallSession`），由组合根注入。
 4. 保持 `@nihil/ui` 不直接依赖基础设施。
+
+### 修改中继协议或降级策略
+
+1. 先更新 `packages/infrastructure/src/chat/RelayChatTransport.ts` 与 `FallbackChatTransport.ts` 的端口/状态机。
+2. 同步修改 `apps/web/server/relay.ts` 的请求校验、动作与存储适配，以及根 `api/relay.ts` 入口（如需要）。
+3. 更新本地 Vite 中继中间件与 `vercel.json`（如涉及部署配置）。
+4. 同步更新本文档、`AGENTS.md`、`docs/development.md` 的部署与验证说明。
 
 ### 修改界面规范
 

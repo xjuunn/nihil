@@ -14,11 +14,13 @@ import type {
   MessageCipher,
   Participant,
 } from '@nihil/domain'
-import { createDefaultDisplayName } from '@nihil/domain'
+import { createDefaultDisplayName, MAX_DISPLAY_NAME_LENGTH } from '@nihil/domain'
 import type { CipherContext } from '@nihil/domain'
 
 const APP_ID = 'nihil.app/chat'
 const MESSAGE_ACTION = 'message'
+const PRESENCE_ACTION = 'presence'
+const PRESENCE_FALLBACK_MS = 2_000
 const RELAY_URLS = [
   'wss://bucket.coracle.social',
   'wss://fanfares.nostr1.com',
@@ -30,15 +32,33 @@ const RELAY_URLS = [
 
 type WirePayload = ChatPayload | string
 
+interface PresencePayload {
+  readonly displayName: string
+}
+
+export interface TrysteroChatTransportOptions {
+  readonly displayName?: string
+}
+
 export class TrysteroChatTransport implements ChatTransport {
+  private readonly configuredDisplayName?: string
   private room: Room | null = null
   private action: MessageAction<WirePayload> | null = null
+  private presenceAction: MessageAction<PresencePayload> | null = null
   private unsubscribers: Unsubscribe[] = []
   private handlers: ChatTransportHandlers | null = null
   private selfId: string | null = null
+  private displayName: string | null = null
   private cipherContext: CipherContext | null = null
+  private readonly peerDisplayNames = new Map<string, string>()
+  private readonly peerNameTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
-  constructor(private readonly cipher?: MessageCipher) {}
+  constructor(
+    private readonly cipher?: MessageCipher,
+    options: TrysteroChatTransportOptions = {},
+  ) {
+    this.configuredDisplayName = options.displayName?.trim() || undefined
+  }
 
   async join(chatRoom: ChatRoom, handlers: ChatTransportHandlers): Promise<void> {
     await this.leave()
@@ -58,14 +78,25 @@ export class TrysteroChatTransport implements ChatTransport {
     this.room = room
 
     const action = room.makeAction<WirePayload>(MESSAGE_ACTION)
+    const presenceAction = room.makeAction<PresencePayload>(PRESENCE_ACTION)
     this.action = action
+    this.presenceAction = presenceAction
 
     this.unsubscribers = [
       action.onMessage((wire) => {
         void this.handleIncoming(wire)
       }),
-      room.onPeerJoin(() => this.syncParticipants()),
-      room.onPeerLeave(() => this.syncParticipants()),
+      presenceAction.onMessage((payload, context) => {
+        this.handlePresence(payload, context.userId)
+      }),
+      room.onPeerJoin((context) => {
+        this.syncParticipants()
+        this.sendPresence(context.peerId)
+      }),
+      room.onPeerLeave((context) => {
+        this.clearPeerName(context.userId)
+        this.syncParticipants()
+      }),
       room.onError((error) => this.handlers?.onError(describeRoomError(error))),
     ]
 
@@ -73,6 +104,7 @@ export class TrysteroChatTransport implements ChatTransport {
       await room.ready
       const self = await room.getSelf()
       this.selfId = self.userId
+      this.displayName = this.configuredDisplayName ?? createDefaultDisplayName(this.selfId)
     } catch (error) {
       this.cleanup()
       await room.leave().catch(() => undefined)
@@ -80,6 +112,7 @@ export class TrysteroChatTransport implements ChatTransport {
     }
 
     this.syncParticipants()
+    this.sendPresence()
   }
 
   async send(payload: ChatPayload): Promise<void> {
@@ -120,21 +153,48 @@ export class TrysteroChatTransport implements ChatTransport {
     handlers.onMessage(wire)
   }
 
+  private handlePresence(payload: PresencePayload, userId: string): void {
+    if (!isRecord(payload)) return
+
+    const displayName = normalizeDisplayName(payload.displayName)
+    if (!displayName) return
+
+    this.peerDisplayNames.set(userId, displayName)
+    this.clearPeerNameTimer(userId)
+    this.syncParticipants()
+  }
+
+  private sendPresence(target?: string): void {
+    const action = this.presenceAction
+    const displayName = this.displayName
+    if (!action || !displayName) return
+
+    void action
+      .send({ displayName }, target ? { target } : undefined)
+      .catch(() => undefined)
+  }
+
   private syncParticipants(): void {
     const room = this.room
     if (!room) return
 
-    const peers: Participant[] = Object.keys(room.getUsers()).map((id) => ({
-      id,
-      displayName: createDefaultDisplayName(id),
-      isSelf: false,
-    }))
+    const peers: Participant[] = []
+    for (const id of Object.keys(room.getUsers())) {
+      const displayName = this.peerDisplayNames.get(id)
+      if (!displayName) {
+        this.schedulePeerNameFallback(id)
+        continue
+      }
+
+      peers.push({ id, displayName, isSelf: false })
+    }
+
     const participants: Participant[] = [
       ...(this.selfId
         ? [
             {
               id: this.selfId,
-              displayName: createDefaultDisplayName(this.selfId),
+              displayName: this.displayName ?? createDefaultDisplayName(this.selfId),
               isSelf: true,
             },
           ]
@@ -145,13 +205,45 @@ export class TrysteroChatTransport implements ChatTransport {
     this.handlers?.onParticipantsChange(participants)
   }
 
+  private schedulePeerNameFallback(userId: string): void {
+    if (this.peerNameTimers.has(userId)) return
+
+    const timer = setTimeout(() => {
+      this.peerNameTimers.delete(userId)
+      if (!this.room || this.peerDisplayNames.has(userId)) return
+
+      this.peerDisplayNames.set(userId, createDefaultDisplayName(userId))
+      this.syncParticipants()
+    }, PRESENCE_FALLBACK_MS)
+
+    this.peerNameTimers.set(userId, timer)
+  }
+
+  private clearPeerName(userId: string): void {
+    this.peerDisplayNames.delete(userId)
+    this.clearPeerNameTimer(userId)
+  }
+
+  private clearPeerNameTimer(userId: string): void {
+    const timer = this.peerNameTimers.get(userId)
+    if (timer === undefined) return
+
+    clearTimeout(timer)
+    this.peerNameTimers.delete(userId)
+  }
+
   private cleanup(): void {
     for (const unsubscribe of this.unsubscribers) unsubscribe()
+    for (const timer of this.peerNameTimers.values()) clearTimeout(timer)
     this.unsubscribers = []
+    this.peerNameTimers.clear()
+    this.peerDisplayNames.clear()
     this.handlers = null
     this.action = null
+    this.presenceAction = null
     this.room = null
     this.selfId = null
+    this.displayName = null
     this.cipherContext = null
   }
 }
@@ -171,4 +263,16 @@ function describeRoomError(error: RoomError): ChatError {
     default:
       return { code: 'unknown' }
   }
+}
+
+function normalizeDisplayName(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+
+  const displayName = value.trim()
+  if (!displayName || displayName.length > MAX_DISPLAY_NAME_LENGTH) return null
+  return displayName
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

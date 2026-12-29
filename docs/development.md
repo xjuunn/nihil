@@ -75,17 +75,18 @@ npm install
 
 ## 7. 未来功能扩展约定
 
-后续功能（阅后即焚、最近 N 条、私聊/群聊、人数限制、房间密码、消息加密、媒体消息、引用、撤回、输入/已读状态、通话、防截屏等）必须先按 `docs/architecture.md` 的扩展点落位，不要直接在 UI 中堆逻辑：
+后续功能（阅后即焚、最近 N 条、私聊/群聊、人数限制、房间密码、媒体消息、引用、撤回、输入/已读状态、通话、防截屏等）必须先按 `docs/architecture.md` 的扩展点落位，不要直接在 UI 中堆逻辑：
 
 - 房间规则：`packages/domain/src/chat/Room.ts` 的 `RoomPolicy` / `ChatRoom`。
 - 消息类型与附件：`packages/domain/src/chat/ChatMessage.ts` 的 `MessageKind` / `MessageAttachment` / `parseChatPayload`。
 - 成员与状态：`Participant` 与 `ChatTransportHandlers.onParticipantsChange` / 可选 `onTyping` / `onReadReceipt`。
 - 错误：domain 的 `ChatErrorCode`；UI 文案只在 `packages/ui/src/chat/errorMessage.ts` 映射。
-- 加密：domain 的 `MessageCipher` 端口；具体算法实现放在 `@nihil/infrastructure`，由 `apps/*` 组合根注入。
+- 加密：domain 的 `MessageCipher` 端口；`WebCryptoMessageCipher` 已实现 AES-GCM + HKDF-SHA256，由 `apps/*` 组合根同时注入 P2P 与中继传输。
+- P2P/中继降级：`FallbackChatTransport` 组合 `TrysteroChatTransport` 与 `RelayChatTransport`；`/api/relay` 协议与存储适配在 `apps/web/server/relay.ts`。
 - 保留策略：`RoomPolicy.retention`，由 `ChatSession.append()` 统一处理。
 - 通话、防截屏/录屏：后续新增独立端口，不要扩展 `ChatTransport`。
 
-当前只实现文本消息与默认无限制保留；其他字段是扩展点，不代表功能已经完成。实现任何一项功能时，同步更新 `docs/architecture.md`、`docs/design.md`、`AGENTS.md` 与用户向说明（如涉及）。
+当前已实现文本消息、系统通知、应用层端到端加密、P2P/中继自动降级与默认无限制保留；其他字段是扩展点，不代表功能已经完成。实现任何一项功能时，同步更新 `docs/architecture.md`、`docs/design.md`、`AGENTS.md` 与用户向说明（如涉及）。
 
 ## 8. 新增 workspace 的步骤
 
@@ -96,7 +97,7 @@ npm install
 3. 创建 `src/index.ts` 作为公共出口。
 4. 在依赖方 `package.json` 中声明 `"@nihil/<name>": "*"`。
 5. 执行 `npm install --ignore-scripts` 更新 workspace 链接与锁文件。
-6. 更新 `README.md`、`docs/architecture.md`、`docs/development.md`、`AGENTS.md`。
+6. 更新 `docs/architecture.md`、`docs/development.md`、`AGENTS.md`；`README.md` 保持 3 行不变。
 
 ### 新增 app
 
@@ -104,7 +105,7 @@ npm install
 2. 添加 `vite.config.ts`、`index.html`、`src/main.ts` 与根组件。
 3. 作为组合根，只做平台启动与依赖装配。
 4. 若端口不是 `3003`，需在文档中明确说明。
-5. 更新 `README.md`、`docs/architecture.md`、`docs/development.md`、`AGENTS.md`。
+5. 更新 `docs/architecture.md`、`docs/development.md`、`AGENTS.md`；`README.md` 保持 3 行不变。
 
 ## 9. 验证清单
 
@@ -120,21 +121,63 @@ npm run build
 1. 打开 `http://localhost:3003/` 后 URL 自动带有 `?room=<16 位 ID>`，消息区显示居中的“你加入了房间”系统通知。
 2. 同一 URL 在两个浏览器上下文/设备中打开，双方显示“XXXX 加入了房间”系统通知，可以互相收发消息；对方离开后显示“XXXX 离开了房间”。
 3. 系统通知水平居中、小号弱化文字、无气泡/边框；普通消息左右对齐。
-4. 消息刷新后清空；localStorage、sessionStorage、IndexedDB 没有新增数据。
+4. 消息刷新后清空，显示名保持不变；连续刷新同一页面不会产生大量随机名字加入/离开通知。`sessionStorage` 仅新增 `nihil:session-identity:v1`（随机客户端 ID 与显示名），`localStorage`、`IndexedDB`、Cookie 没有新增数据。
 5. 控制台没有应用错误。
 6. 移动端 390px、320px 宽度无横向滚动。
 7. 界面符合 `docs/design.md`：全局深色、一体化、无卡片、无多余元素/线条/提示。
 8. 打开房间后只有系统通知，没有中心指示灯、空状态或“说点什么吧”等文案。
 9. `prefers-reduced-motion` 下功能正常。
 10. 错误状态只显示一行小号错误文字，不出现卡片或边框。
+11. `GET http://localhost:3003/api/relay` 返回 `{"ok":true,"store":"memory"}`；`POST /api/relay` 的 `poll`、`activate`、`send`、`leave` 流程正常。
+12. 阻断外部 `wss://`（不要阻断 localhost）后，两个页面在数秒内自动切换到 `/api/relay`，仍显示加入/离开通知并可双向收发消息；抓包确认 `send` 请求体的 `payload` 是密文而不是聊天明文。
+13. 生产/预览环境配置 Upstash/Vercel KV 后，`GET /api/relay` 返回 `{"ok":true,"store":"redis"}`；未配置 KV 返回 503，P2P 仍可工作。模拟阻断公网信令时，Trystero 自身的 WebSocket 网络错误可忽略。
 
 ## 10. 文档同步流程
 
 文档与代码必须在同一变更中更新。提交前检查：
 
-- 改了目录、workspace、脚本、端口、依赖：更新 `README.md`、`docs/development.md`、`AGENTS.md`。
-- 改了分层、包职责、数据流、传输协议、隐私策略：更新 `docs/architecture.md`、`README.md`、`AGENTS.md`。
+- 改了目录、workspace、脚本、端口、依赖：更新 `docs/development.md`、`AGENTS.md`。
+- 改了分层、包职责、数据流、传输协议、隐私策略：更新 `docs/architecture.md`、`docs/development.md`、`AGENTS.md`。
+- 改了中继协议、降级策略、Vercel 配置或 KV 环境变量：更新本文档、`docs/architecture.md`、`AGENTS.md`。
 - 改了布局、颜色、组件、动效、交互：更新 `docs/design.md`、`AGENTS.md`。
 - 新增文档：更新 `docs/README.md` 索引。
 
 如果发现实现与文档不一致，优先在同一变更中修正，不要让文档继续过期。
+
+## 11. Vercel 部署与 `/api/relay`
+
+Web 端部署到 Vercel 时，P2P 继续通过 Trystero 工作；P2P 不可用则自动切换到同域 `/api/relay`。
+
+部署配置（已提交在根目录）：
+
+- `vercel.json`：`buildCommand` 为 `npm run build`，`outputDirectory` 为 `dist`，`api/relay.ts` 为 Node.js Function，`maxDuration` 10s。Web 构建完成后会把 `apps/web/dist` 复制到仓库根目录 `dist`，以匹配 Vercel 的默认输出目录并兼容项目设置。
+- Function 入口：`api/relay.ts`，复用 `apps/web/server/relay.ts` 的 Web Standard handler。
+- 本地开发/预览不需要 Vercel CLI：Vite 的 `nihil-relay` 插件会挂载 `/api/relay`，使用进程内存 store。
+
+生产/预览环境配置 Upstash Redis 或 Vercel KV（二选一）：
+
+```bash
+# Upstash Redis REST
+UPSTASH_REDIS_REST_URL=...
+UPSTASH_REDIS_REST_TOKEN=...
+
+# 或 Vercel KV REST
+KV_REST_API_URL=...
+KV_REST_API_TOKEN=...
+```
+
+- Vercel 项目根目录即仓库根目录；导入仓库后确认 Build Command / Output Directory 与 `vercel.json` 一致。
+- 在 Vercel 项目的 Environment Variables 中为 Production 与 Preview 配置上述变量；修改后重新部署。
+- 生产/预览环境未配置 KV 时，`/api/relay` 返回 503；P2P 仍可工作，但无法降级。
+- 健康检查：`GET https://<domain>/api/relay`，正常返回 `{"ok":true,"store":"redis"}`。
+- 客户端 API：`POST /api/relay`，`action` 为 `poll` / `send` / `activate` / `leave`；`GET` 为健康检查；允许跨域读取（CORS `*`），供后续移动端/桌面端调用。
+- 中继只保存哈希后的房间 ID、随机客户端 ID、4 位显示名、时间戳与密文；不保存明文消息、原始房间 ID、密钥或聊天历史。Upstash 数据带 TTL，TTL 到期或成员离开后清理。
+- `/api/relay` 是公开 HTTP 端点，没有账号体系；Vercel 与 Upstash 可见客户端 IP 与请求元数据。不要对外宣称“完全匿名”或“任何网络环境都能连接”。
+- 生产环境必须使用 HTTPS（Web Crypto 与 WebRTC 需要安全上下文）。
+
+本地降级验证：
+
+1. 启动 `npm run dev`，打开两个浏览器上下文并进入同一 `?room=` 链接。
+2. 仅阻断外部 `wss://` 信令连接（保留 localhost 的 HTTP/WS）；等待中继模式切换。
+3. 确认双方出现加入/离开系统通知、可以双向发送消息；Network 中 `/api/relay` 的 `send` 请求体 `payload` 已是密文。
+4. 确认 `GET /api/relay` 健康检查正常，页面刷新后消息清空、显示名不变，且浏览器存储仅新增会话身份键。

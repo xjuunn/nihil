@@ -3,7 +3,7 @@ import type { ChatError } from '@nihil/domain'
 export function formatChatError(error: ChatError): string {
   switch (error.code) {
     case 'relay-failed':
-      return '无法连接信令中继，请检查网络后刷新重试'
+      return '无法建立连接，请检查网络后刷新重试'
     case 'peer-connect-failed':
       return '与对方的点对点连接失败，可能受网络限制'
     case 'identity-failed':
