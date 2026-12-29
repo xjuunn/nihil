@@ -161,7 +161,7 @@ onUnmounted(() => {
     @click="closeMenu"
   ></div>
 
-  <div class="absolute right-5 top-[max(1rem,env(safe-area-inset-top))] z-40 sm:right-7">
+  <div class="relative z-40">
     <button
       ref="menuButton"
       type="button"

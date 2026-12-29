@@ -94,19 +94,29 @@ onMounted(() => {
     :style="shellStyle"
   >
     <div class="relative flex h-full w-full max-w-2xl flex-col">
-      <ChatMenu
-        :connection="state.connection"
-        :status="state.status"
-        :participants="state.participants"
-        :room-id="state.roomId"
-        :settings="state.settings"
-        :update-settings="updateSettings"
-      />
+      <nav
+        v-if="hasOtherParticipants"
+        class="flex shrink-0 justify-end px-5 pt-[max(1rem,env(safe-area-inset-top))] sm:px-7"
+        aria-label="顶部菜单"
+      >
+        <ChatMenu
+          :connection="state.connection"
+          :status="state.status"
+          :participants="state.participants"
+          :room-id="state.roomId"
+          :settings="state.settings"
+          :update-settings="updateSettings"
+        />
+      </nav>
 
       <main
         ref="scroller"
-        class="scrollbar-none flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 pt-16 sm:px-7"
-        :class="hasOtherParticipants ? '' : 'pb-[max(1rem,env(safe-area-inset-bottom))]'"
+        class="scrollbar-none flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 sm:px-7"
+        :class="
+          hasOtherParticipants
+            ? 'pt-2'
+            : 'pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]'
+        "
         aria-label="聊天记录"
       >
         <ol

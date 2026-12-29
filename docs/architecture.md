@@ -361,7 +361,7 @@ URL 房间规则：
 | 文件 | 职责 |
 | --- | --- |
 | `chat/ChatPage.vue` | 页面布局、滚动控制、页面入场动画、错误文本展示、组合组件 |
-| `chat/components/ChatMenu.vue` | 右上角菜单按钮、分享 URL、打开状态面板与设置面板 |
+| `chat/components/ChatMenu.vue` | 顶部 `<nav>` 区域内的菜单按钮、分享 URL、打开状态面板与设置面板 |
 | `chat/components/StatusPanel.vue` | 状态面板：小屏底部抽屉、大屏居中弹窗，展示连接方式、状态、成员、房间 ID 与中继地址 |
 | `chat/components/RoomSettingsPanel.vue` | 房间设置面板：小屏底部抽屉、大屏居中弹窗，配置阅后即焚与消息数量并同步全房间 |
 | `chat/components/ChatComposer.vue` | 输入框、自适应高度、Enter 发送、Shift+Enter 换行、IME 防误触、发送按钮动画；点击发送按钮不使输入框失焦（不关闭移动端软键盘）；仅在房间内存在其他参与者时由 `ChatPage` 渲染 |
@@ -376,7 +376,7 @@ URL 房间规则：
 
 - `useChat(session)` 在 `onMounted` 订阅状态并调用 `connect()`，在 `onUnmounted` 调用 `disconnect()`。
 - 消息数量变化后自动滚动到底部。
-- 页面只有消息区（含系统通知）、输入区（仅房间内存在其他参与者时显示）、错误文本（仅错误时显示）与右上角菜单按钮；房间内只有自己时隐藏输入框与发送按钮，消息区保留底部安全区留白；菜单、状态面板与设置面板仅在用户主动打开时出现。
+- 页面只有顶部 `<nav>` 区域（仅房间内存在其他参与者时渲染，位于消息区上方并占据布局空间，内含 `ChatMenu`）、消息区（含系统通知）、输入区（仅房间内存在其他参与者时显示）、错误文本（仅错误时显示）；房间内只有自己时隐藏顶部 `<nav>`（含菜单按钮）、输入框与发送按钮，消息区保留顶部/底部安全区留白；菜单按钮不绝对覆盖消息区，避免与消息文字重叠；菜单、状态面板与设置面板仅在用户主动打开时出现。
 - 当前没有页眉、常驻状态栏、空状态、中心指示灯、常驻复制按钮、常驻设置按钮、消息气泡、时间戳、分隔线或提示文案；系统通知与菜单/状态/设置面板内功能性文案是唯一允许的提示性文本。
 - 当前消息组件渲染 `message.text` 与发送方状态对钩：系统消息（`kind === 'system'` 或 `author === 'system'`）水平居中、小号弱化文字；普通消息左右对齐；发送方自己的文本消息在 `status` 为 `sent`/`delivered` 时显示单对钩，`read` 时显示双对钩，`sending`/`failed`/`recalled` 不显示；对钩使用低对比 `text-muted`，带 `role="img"` 与 `aria-label="已发送"` / `"已读"`。未来媒体消息、引用、撤回、发送者名称在 UI 层按 `kind` / `sender` / `replyTo` / `status` 分支展示。
 - `useReadReceipts` 负责已读的浏览器活跃与可视判定：`document.visibilityState === 'visible'` 且 `document.hasFocus()` 时，才把位于消息区可视范围内（可见高度不少于 `min(消息高度, 24px)`）的对方消息与系统通知 id 交给 `ChatSession.markMessagesRead(ids)`；系统通知由应用层本地标记已读并参与阅后即焚计时，但不发送已读回执；监听 `visibilitychange`、`focus`、`pageshow`、消息渲染与 IntersectionObserver 变化。页面在后台、失焦、消息不在可视区域时不标记已读、不发送回执、不启动计时。
@@ -445,7 +445,8 @@ Vite 配置：
           → 派生哈希房间 ID，建立 /api/relay WebSocket，发送 join 注册成员（携带 clientId 与 displayName）
   → ChatSession 状态：connecting → waiting（无对端）
   → 追加本地系统消息“已就绪”
-  → 若已有其他成员，追加“XXXX 加入了房间”
+  → 房间内只有自己：隐藏顶部 <nav> 菜单区、输入框与发送按钮
+  → 若已有其他成员，追加“XXXX 加入了房间”，显示顶部 <nav> 与输入区
 ```
 
 ### 5.2 对端加入
@@ -458,10 +459,10 @@ Trystero 发现并连接对端
   → ChatSession.onParticipantsChange(participants)
   → 存在非自身成员 → state.status = 'connected'
   → 按显示名对比：新名字 → 追加“XXXX 加入了房间”；名字消失 → 启动 8000ms 离开确认
-  → 存在其他参与者，ChatComposer（输入框与发送按钮）显示且发送按钮可用
+  → 存在其他参与者：顶部 <nav> 菜单区与 ChatComposer（输入框与发送按钮）显示，发送按钮可用
 ```
 
-对端离开时同理，非自身成员为空后状态回到 `waiting`，`ChatComposer` 隐藏（输入框与发送按钮移除）；显示名在 `8000ms` 宽限内重新出现时取消离开通知，否则追加“XXXX 离开了房间”。由于依赖底层连接检测，状态变化可能有几秒延迟。连续刷新时，同一标签页复用同一显示名，且同一名字的加入/离开会被合并，不会产生大量重复通知。系统通知不通过网络同步，由双方各自的成员变化事件生成。
+对端离开时同理，非自身成员为空后状态回到 `waiting`，顶部 `<nav>` 菜单区与 `ChatComposer` 隐藏（菜单按钮、输入框与发送按钮移除）；显示名在 `8000ms` 宽限内重新出现时取消离开通知，否则追加“XXXX 离开了房间”。由于依赖底层连接检测，状态变化可能有几秒延迟。连续刷新时，同一标签页复用同一显示名，且同一名字的加入/离开会被合并，不会产生大量重复通知。系统通知不通过网络同步，由双方各自的成员变化事件生成。
 
 ### 5.3 发送消息
 
