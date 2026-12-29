@@ -147,22 +147,29 @@ export class ChatSession {
     if (this.disposed || messageIds.length === 0) return
 
     const requested = new Set(messageIds)
-    const targetIndex = this.state.messages.reduce((latest, message, index) => {
+    const latestRequestedPeerIndex = this.state.messages.reduce((latest, message, index) => {
       if (!requested.has(message.id)) return latest
-      if (message.author !== 'peer' || message.kind === 'system') return latest
+      if (message.author !== 'peer' || isSystemMessage(message)) return latest
       return index
     }, -1)
-    if (targetIndex < 0) return
 
     const now = this.now()
     const burnAfterReadMs = this.state.settings.burnAfterReadMs
     let changed = false
+    let peerChanged = false
     const messages = this.state.messages.map((message, index) => {
-      if (index > targetIndex) return message
-      if (message.author !== 'peer' || message.kind === 'system') return message
       if (message.status === 'read') return message
 
+      const isRequestedSystem = requested.has(message.id) && isSystemMessage(message)
+      const isPeerToRead =
+        latestRequestedPeerIndex >= 0 &&
+        index <= latestRequestedPeerIndex &&
+        message.author === 'peer' &&
+        !isSystemMessage(message)
+      if (!isRequestedSystem && !isPeerToRead) return message
+
       changed = true
+      if (isPeerToRead) peerChanged = true
       const updated: ChatMessage = { ...message, status: 'read' }
       return burnAfterReadMs !== undefined
         ? { ...updated, expiresAt: now + burnAfterReadMs }
@@ -170,10 +177,11 @@ export class ChatSession {
     })
     if (!changed) return
 
-    const targetId = this.state.messages[targetIndex]!.id
+    const targetId =
+      latestRequestedPeerIndex >= 0 ? this.state.messages[latestRequestedPeerIndex]?.id : undefined
     this.update({ messages })
     this.syncExpiryTimers(messages, now, false)
-    void this.sendReadReceipt(targetId)
+    if (peerChanged && targetId !== undefined) void this.sendReadReceipt(targetId)
   }
 
   async updateSettings(settings: RoomSettings): Promise<boolean> {
@@ -448,8 +456,6 @@ export class ChatSession {
     isNew: boolean,
     settings: RoomSettings,
   ): ChatMessage {
-    if (message.kind === 'system') return message
-
     const burnAfterReadMs = settings.burnAfterReadMs
     if (burnAfterReadMs !== undefined) {
       if (!isMessageReadForBurn(message)) {
@@ -576,4 +582,8 @@ function settingsEqual(a: RoomSettings, b: RoomSettings): boolean {
 
 function isMessageReadForBurn(message: ChatMessage): boolean {
   return message.status === 'read'
+}
+
+function isSystemMessage(message: ChatMessage): boolean {
+  return message.kind === 'system' || message.author === 'system'
 }

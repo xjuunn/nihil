@@ -88,6 +88,8 @@ onMounted(resize)
         :disabled="!ready || !canSubmit || submitting"
         class="grid size-11 shrink-0 place-items-center rounded-full text-ink transition duration-200 hover:text-white active:scale-90 disabled:cursor-not-allowed disabled:text-muted/30 disabled:active:scale-100"
         aria-label="发送消息"
+        @pointerdown.prevent
+        @mousedown.prevent
       >
         <svg
           viewBox="0 0 24 24"

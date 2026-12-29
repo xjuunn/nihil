@@ -110,11 +110,11 @@ npm run typecheck -w @nihil/ui
 - **房间策略与设置**：房间类型（`private` / `group`）、人数上限、密码、静态保留策略统一放在 `@nihil/domain` 的 `Room.ts` / `RoomPolicy` 中；房间内动态同步的阅后即焚与消息数量设置放在 `RoomSettings.ts`，控制消息联合类型放在 `RoomControl.ts`。不要在 UI 或传输层硬编码“私聊 2 人”、5/10 秒或 5/10 条等规则。
 - **消息模型**：消息类型（文本/图片/视频/语音/文件/表情/系统）、附件元数据、引用、过期时间、发送状态统一放在 `ChatMessage.ts`。新增类型必须同步扩展 `parseChatPayload` 校验，不能直接透传未校验的远端数据。
 - **参与者**：成员列表、显示名、在线状态、输入状态、已读位置统一使用 `Participant`；成员变化通过 `onParticipantsChange` 传递完整列表，不要只维护人数。默认显示名由会话级随机客户端 ID 通过 `createDefaultDisplayName` 生成 4 位字符，并保存在 `sessionStorage` 的会话身份键中，刷新页面保持不变；P2P 通过 presence 动作、中继通过 WebSocket join 帧同步显示名，缺失时才用 `createDefaultDisplayName(id)` 兜底。后续改名覆盖 `Participant.displayName` 即可。
-- **系统通知**：加入/离开房间通知使用 `kind: 'system'`、`author: 'system'`，由 `ChatSession` 本地生成并写入消息列表，不通过传输端口发送；文案在应用层组装（当前为“你加入了房间”“XXXX 加入了房间”“XXXX 离开了房间”），UI 只负责水平居中渲染。通知按显示名去重，离开通知延迟 `8000ms` 确认，避免刷新时同一名字被重复宣布加入/离开。
+- **系统通知**：加入/离开房间通知使用 `kind: 'system'`、`author: 'system'`，由 `ChatSession` 本地生成并写入消息列表，不通过传输端口发送；文案在应用层组装（当前为“你加入了房间”“XXXX 加入了房间”“XXXX 离开了房间”），UI 只负责水平居中渲染。通知按显示名去重，离开通知延迟 `8000ms` 确认，避免刷新时同一名字被重复宣布加入/离开。系统通知与普通消息一样参与已读与阅后即焚：仅在本端页面活跃且实际可见时由 `useReadReceipts` 交给 `markMessagesRead(ids)` 在本地标记为 `read`（不发送 `read-receipt`），开启阅后即焚后在已读计时到期后隐藏。
 - **错误语义**：domain 只定义 `ChatErrorCode`，基础设施和应用层只传递错误码；中文文案只在 `packages/ui/src/chat/errorMessage.ts` 中映射，不要在基础设施或应用层返回 UI 文案。`relay-failed` 同时覆盖信令中继和备用中继失败；Fallback 在备用通道可用时吞掉可降级的 P2P 错误。
 - **消息加密**：应用层只处理明文 `ChatPayload` 与控制消息；发送前加密、接收后解密由 `MessageCipher` 端口负责，当前由 `WebCryptoMessageCipher` 实现 AES-GCM（HKDF-SHA256 从 `roomId` 与可选 `password` 派生密钥），并注入 P2P 与中继传输。控制消息使用同一密钥但 AAD 为 `${roomId}\0control` 做域分离；中继服务端只接触密文字符串，不要在组件中直接做加解密。
-- **已读回执与消息状态**：对方消息收到时仅以 `status: 'delivered'` 追加，不立即发送回执。只有对方页面可见（`document.visibilityState === 'visible'`）、窗口聚焦（`document.hasFocus()`）且消息实际进入消息区可视范围（至少可见一行高度，IntersectionObserver + 几何复核）时，UI 才调用 `ChatSession.markMessagesRead(ids)`；应用层据此将截至最新可见消息的对方文本消息标记为 `read`、启动本端阅后即焚计时，并通过 `ChatTransport.sendControl` 发送加密的 `read-receipt` 控制消息（`readerId`、`messageId`）。发送方收到后将截至目标消息的所有己方文本消息标记为 `read`，并更新对应 `Participant.lastReadMessageId`。标签页在后台、手机浏览器切到后台、窗口失焦、消息不在可视区域或脚本暂停期间不得标记已读或发送回执。发送方自己的消息仅在 `status` 为 `sent` / `delivered` 时显示单对钩，`status` 为 `read` 时显示双对钩；`sending` / `failed` / `recalled` 不显示。回执只表示对方页面活跃且已展示该消息，不代表对方人工阅读。
-- **消息保留与房间设置**：动态设置模型为 `RoomSettings { burnAfterReadMs?: 5000 | 10000; maxMessages?: 5 | 10 }`，通过 `ChatTransport.sendControl` / `onControl` 发送 `room-settings` 控制消息同步；使用 Lamport 风格 `version` + `updatedBy` 做后写覆盖与同版本字典序决胜。`ChatSession` 负责本端计时与裁剪：阅后即焚仅在 `status === 'read'` 后开始计时——对方消息在页面活跃且实际可见、`markMessagesRead(ids)` 将其标记为 `read` 后才写入 `expiresAt` 并启动定时器；自己的消息在得到对方 `read-receipt` 前不写入 `expiresAt`、不启动定时器，收到回执后才开始计时；后台收到的对方消息既不标记已读也不启动计时；系统通知不参与阅后即焚；设置变化时立即对已有非系统消息重新应用计时/裁剪（未读消息不启动计时）；关闭阅后即焚时取消定时器并清理相关 `expiresAt`；版本为 0 时不主动广播，参与者变化且版本大于 0 时广播当前设置以同步后加入成员。`RoomPolicy.retention` 作为静态兼容策略保留，动态设置优先。
+- **已读回执与消息状态**：对方消息收到时仅以 `status: 'delivered'` 追加，不立即发送回执。只有对方页面可见（`document.visibilityState === 'visible'`）、窗口聚焦（`document.hasFocus()`）且消息实际进入消息区可视范围（至少可见一行高度，IntersectionObserver + 几何复核）时，UI 才调用 `ChatSession.markMessagesRead(ids)`；应用层据此将截至最新可见消息的对方文本消息标记为 `read`、启动本端阅后即焚计时，并通过 `ChatTransport.sendControl` 发送加密的 `read-receipt` 控制消息（`readerId`、`messageId`）；请求中可见的系统通知只在本地标记为 `read` 并启动本端计时，不发送 `read-receipt`。发送方收到后将截至目标消息的所有己方文本消息标记为 `read`，并更新对应 `Participant.lastReadMessageId`。标签页在后台、手机浏览器切到后台、窗口失焦、消息不在可视区域或脚本暂停期间不得标记已读或发送回执。发送方自己的消息仅在 `status` 为 `sent` / `delivered` 时显示单对钩，`status` 为 `read` 时显示双对钩；`sending` / `failed` / `recalled` 不显示。回执只表示对方页面活跃且已展示该消息，不代表对方人工阅读。
+- **消息保留与房间设置**：动态设置模型为 `RoomSettings { burnAfterReadMs?: 5000 | 10000; maxMessages?: 5 | 10 }`，通过 `ChatTransport.sendControl` / `onControl` 发送 `room-settings` 控制消息同步；使用 Lamport 风格 `version` + `updatedBy` 做后写覆盖与同版本字典序决胜。`ChatSession` 负责本端计时与裁剪：阅后即焚仅在 `status === 'read'` 后开始计时——对方消息在页面活跃且实际可见、`markMessagesRead(ids)` 将其标记为 `read` 后才写入 `expiresAt` 并启动定时器；自己的消息在得到对方 `read-receipt` 前不写入 `expiresAt`、不启动定时器，收到回执后才开始计时；后台收到的对方消息与系统通知既不标记已读也不启动计时；系统通知与普通消息一致，仅在本地标记为 `read` 后计时并在到期后隐藏；设置变化时立即对已有消息（含系统通知）重新应用计时/裁剪（未读消息不启动计时）；关闭阅后即焚时取消定时器并清理相关 `expiresAt`；版本为 0 时不主动广播，参与者变化且版本大于 0 时广播当前设置以同步后加入成员。`RoomPolicy.retention` 作为静态兼容策略保留，动态设置优先。
 - **容量控制**：`RoomPolicy.maxParticipants` 已建模，但当前传输层尚未启用容量拒绝；实现私聊 2 人/第三人处理时，在传输层映射 Trystero `maxUsers` 并配合 `room-full` 错误与成员事件处理。中继服务端的 64 人上限只是资源保护，不等同于房间策略。
 - **通话与平台安全**：语音/视频通话、防截屏/录屏属于独立平台能力，后续应新增独立端口（如 `CallTransport`、`ScreenProtection`），不要塞进 `ChatTransport` 或 UI 组件。
 
@@ -133,6 +133,7 @@ npm run typecheck -w @nihil/ui
 - 系统通知显示在消息流水平居中位置，使用小号弱化文字；不要给系统通知加气泡、边框、图标、背景或分隔线。
 - 消息不要气泡背景、边框、时间戳、头像；只通过左右对齐和文字颜色区分自己和对方。发送方自己的文本消息在发送成功后，于文本后显示低对比 `text-muted` 状态图标：发送成功（`sent`/`delivered`）为单对钩，对方已读（`read`）为双对钩；`sending`/`failed`/`recalled` 不显示；不显示“已读/已发送”文字。
 - 输入框无边框、无背景、无胶囊容器；发送按钮只保留一个极简箭头图标，不要圆形底色。
+- 点击发送按钮（鼠标或触摸）不得使输入框失焦或关闭移动端软键盘；通过 `@pointerdown.prevent` / `@mousedown.prevent` 阻止焦点转移，同时仍须正常提交消息。
 - 页面容器固定贴合 `visualViewport`（`useVisualViewport`），移动端软键盘弹出时输入区必须吸附在键盘上方，新消息只滚动消息区，不得推动输入区；视口更新只同步容器尺寸与偏移，不得重置容器透明度或入场动画状态；输入框字号不小于 `16px`，避免 iOS 聚焦缩放导致错位。
 - 打开房间后显示“你加入了房间”系统通知；不要空状态或引导文案，其余区域保持极简。
 - 只有发生错误时，才允许在输入区上方显示一行小号错误文字；不要给错误提示加卡片、边框或图标。
@@ -191,9 +192,10 @@ npm run build
 - 控制台没有应用错误（模拟阻断公网信令时，Trystero 自身的网络错误可忽略）。
 - 移动端 390px、320px 宽度无横向滚动；软键盘弹出时页面保持可见，输入区始终吸附在键盘上方。
 - 界面保持全局深色、无卡片、无多余元素/线条/提示；除加入/离开房间的系统通知与菜单/状态/设置浮层内功能性文案外，没有中心指示灯或提示文本；右上角菜单按钮可见，菜单中的分享/状态/设置与状态面板信息正确，复制 URL 可用，小屏抽屉/大屏弹窗切换正常。
-- 已读回执与对钩：A 发送消息成功后，消息后立即显示单对钩；仅当 B 页面处于前台可见、窗口聚焦且消息进入消息区可视范围后，B 才发送已读回执，A 的消息变为双对钩；系统通知不显示对钩。
+- 已读回执与对钩：A 发送消息成功后，消息后立即显示单对钩；仅当 B 页面处于前台可见、窗口聚焦且消息进入消息区可视范围后，B 才发送已读回执，A 的消息变为双对钩；系统通知不显示对钩，但在页面活跃可见时同样在本地标记已读（不发送回执）。
 - 后台与失焦不误判：B 标签页在后台、手机浏览器切到后台或窗口失焦时，新消息到达后 A 的消息保持单对钩，不发送回执；B 回到前台并看到消息后才变为双对钩。
-- 阅后即焚从已读后开始计时：开启阅后即焚后，若 B 页面在后台、失去焦点、暂停脚本或暂时断网，A 的己方消息保持单对钩且等待超过焚毁时长也不会消失，B 本端也不开始计时；B 回到前台并实际看到消息后，A 变为双对钩，随后双方各自从已读时刻起计时并在到期后移除消息；系统通知不参与阅后即焚；关闭阅后即焚后不再计时移除。
+- 阅后即焚从已读后开始计时：开启阅后即焚后，若 B 页面在后台、失去焦点、暂停脚本或暂时断网，A 的己方消息保持单对钩且等待超过焚毁时长也不会消失，B 本端也不开始计时；B 回到前台并实际看到消息后，A 变为双对钩，随后双方各自从已读时刻起计时并在到期后移除消息；系统通知同样在页面活跃可见时本地标记已读，并在已读计时到期后隐藏（不显示对钩、不发送回执；后台或不可见时不提前计时）；关闭阅后即焚后不再计时移除。
+- 发送按钮保持键盘：使用鼠标与触摸点击发送按钮均能发送消息，发送后 `document.activeElement` 仍为输入框 `#chat-message`，移动端软键盘不收起；Enter 发送、Shift+Enter 换行正常。
 - 房间设置同步：两个页面使用同一 URL 连接后，任一页面在设置面板中选择阅后即焚或消息数量，另一页面立即同步选中态与消息行为；后加入成员加入后也自动获得当前设置；设置变化会立即裁剪已有消息或重新应用计时（未读己方消息不启动计时）。
 - 设置面板无障碍与交互：`role="dialog"`、`role="radiogroup"`、`role="radio"`、`aria-checked` 语义正确，点击遮罩/关闭按钮/Escape 可关闭，关闭后焦点回到菜单按钮；设置选项无额外说明文案或 Toast。
 - 动画正常结束，`prefers-reduced-motion` 下不依赖动画。

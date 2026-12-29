@@ -20,12 +20,12 @@ export function useReadReceipts(
   function flush(): void {
     if (!pageIsActive()) return
 
-    const unreadPeerIds = new Set(
+    const unreadIds = new Set(
       getMessages()
-        .filter((message) => message.author === 'peer' && message.kind !== 'system' && message.status !== 'read')
+        .filter((message) => isReadableLocally(message) && message.status !== 'read')
         .map((message) => message.id),
     )
-    const ids = [...visibleIds].filter((id) => unreadPeerIds.has(id))
+    const ids = [...visibleIds].filter((id) => unreadIds.has(id))
     if (ids.length > 0) markMessagesRead(ids)
   }
 
@@ -58,19 +58,19 @@ export function useReadReceipts(
     flush()
   }
 
-  function collectPeerElements(): Map<string, Element> {
+  function collectObservedElements(): Map<string, Element> {
     const root = scroller.value
     const elements = new Map<string, Element>()
     if (!root) return elements
 
-    const peerIds = new Set(
+    const readableIds = new Set(
       getMessages()
-        .filter((message) => message.author === 'peer' && message.kind !== 'system')
+        .filter((message) => isReadableLocally(message))
         .map((message) => message.id),
     )
     for (const element of root.querySelectorAll('li[data-message-id]')) {
       const id = element.getAttribute('data-message-id')
-      if (id && peerIds.has(id)) elements.set(id, element)
+      if (id && readableIds.has(id)) elements.set(id, element)
     }
     return elements
   }
@@ -79,7 +79,7 @@ export function useReadReceipts(
     const observerInstance = observer
     if (!observerInstance) return
 
-    const targets = collectPeerElements()
+    const targets = collectObservedElements()
     for (const [element, id] of observed) {
       if (targets.get(id) === element) continue
       observerInstance.unobserve(element)
@@ -141,4 +141,9 @@ export function useReadReceipts(
     window.removeEventListener('focus', handleActiveChange)
     window.removeEventListener('pageshow', handleActiveChange)
   })
+}
+
+function isReadableLocally(message: ChatMessage): boolean {
+  if (message.kind === 'system' || message.author === 'system') return true
+  return message.author === 'peer'
 }

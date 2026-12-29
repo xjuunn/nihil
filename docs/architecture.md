@@ -193,8 +193,8 @@ type ChatControlMessage =
 
 - `parseRoomSettings` 只接受 5000/10000 毫秒与 5/10 条，省略或 `null` 表示关闭该配置；其他值一律拒绝。
 - `parseRoomSettingsUpdate` 校验设置、非负安全整数 `version` 与可选 `updatedBy`（去空白后 1–128 字符）；`parseChatControlMessage` 统一校验 `room-lock`、`room-settings` 与 `read-receipt` 控制消息，`read-receipt` 的 `readerId` / `messageId` 必须为非空且不超过 128 字符的字符串。
-- 动态设置与 `RoomPolicy.retention` 的关系：`settings.maxMessages` 优先于 `retention.maxMessages`；`settings.burnAfterReadMs` 优先于 `retention.ttlMs`；系统通知不参与阅后即焚，关闭设置后不再为消息新增过期时间。
-- 已读判定：对方消息只有在本端页面可见、窗口聚焦且消息实际进入消息区可视范围、由 `markMessagesRead()` 标记为 `read` 后才视为已读并开始本端计时；自己的消息只有在收到对方 `read-receipt`、`status` 变为 `read` 后才视为已读并开始计时。
+- 动态设置与 `RoomPolicy.retention` 的关系：`settings.maxMessages` 优先于 `retention.maxMessages`；`settings.burnAfterReadMs` 优先于 `retention.ttlMs`；系统通知与普通消息一致参与阅后即焚，关闭设置后不再为消息新增过期时间。
+- 已读判定：对方消息只有在本端页面可见、窗口聚焦且消息实际进入消息区可视范围、由 `markMessagesRead()` 标记为 `read` 后才视为已读并开始本端计时；自己的消息只有在收到对方 `read-receipt`、`status` 变为 `read` 后才视为已读并开始计时；系统通知不发送 `read-receipt`，仅在本端页面可见、窗口聚焦且实际进入可视范围时由 `markMessagesRead()` 在本地标记为 `read` 并开始本端计时。
 - 设置仅在会话内存中存在，不写入 URL、`sessionStorage`、`localStorage`、IndexedDB 或 Cookie；刷新或重新加入后从默认设置开始，由房间内已有成员广播同步。
 
 #### 传输端口
@@ -275,7 +275,7 @@ new ChatSession(transport, room, { createId?, now?, leaveGraceMs? })
   - 清洗文本，生成 `kind: 'text'` 的 `ChatPayload`，附带发送者 id（若已从参与者中获得自身 id）。
   - 先追加状态为 `sending` 的本地消息，再调用传输端口。
   - 发送成功后状态更新为 `sent`；失败时标记为 `failed`，错误码为 `send-failed`，并返回 `false`（输入框保留草稿）。
-- `markMessagesRead(messageIds)`：仅处理 `author === 'peer'` 的非系统消息；取请求中位于消息列表最新的一条对方消息作为读取位置，将截至该位置的对方文本消息标记为 `read`（不重复处理已读消息），更新后立即同步阅后即焚定时器，并通过 `transport.sendControl` 发送最新读取位置对应的 `read-receipt`。若没有新的未读消息则不发送回执。该方法由 UI 在页面活跃且消息实际可见时调用，应用层不直接依赖 DOM 可见性。
+- `markMessagesRead(messageIds)`：请求中可见的系统通知在本地标记为 `read` 并同步阅后即焚定时器，不发送回执；对方消息取请求中位于消息列表最新的一条非系统对方消息作为读取位置，将截至该位置的对方文本消息标记为 `read`（不重复处理已读消息），更新后立即同步阅后即焚定时器，并仅在对方消息新变为已读时通过 `transport.sendControl` 发送最新读取位置对应的 `read-receipt`。若没有新的未读消息则不发送回执。该方法由 UI 在页面活跃且消息实际可见时调用，应用层不直接依赖 DOM 可见性。
 - `updateSettings(settings)`：用 `parseRoomSettings` 校验后立即应用到本端状态，版本号按 Lamport 风格自增（本地当前版本 + 1），`updatedBy` 取自身参与者 id；随后尽力通过 `transport.sendControl` 广播 `room-settings` 控制消息。发送失败不回滚本地设置，后续参与者变化时会再次广播。相同设置不重复递增版本或广播。
 - `disconnect()`：标记销毁、清除待确认的离开定时器与所有消息过期定时器、清空监听并离开房间。
 - 处理传输回调：
@@ -285,7 +285,7 @@ new ChatSession(transport, room, { createId?, now?, leaveGraceMs? })
   - 系统通知只保存在本地内存消息列表，不通过传输端口发送；双方各自根据成员变化生成通知。
   - `onError`：无对端时记录错误；有对端时忽略非致命错误，`decrypt-failed`、`encryption-failed`、`room-full`、`password-required`、`invalid-room` 仍会进入错误状态。
   - `onTyping` / `onReadReceipt`：更新对应参与者的 `typing` / `lastReadMessageId`，作为传输层预留回调；当前已读回执通过加密 `read-receipt` 控制消息走 `onControl`。
-- 消息保留与过期：`append()` 读取 `settings` 与 `room.policy.retention`；`maxMessages` 在追加及设置变化时裁剪消息列表；`burnAfterReadMs` 仅对 `status === 'read'` 的消息生效——对方消息在页面活跃且实际可见、`markMessagesRead()` 将其标记为 `read` 后才写入 `expiresAt` 并启动定时器；己方消息在收到对方 `read-receipt` 前不写入 `expiresAt`，收到回执后才写入并启动定时器；后台或不可见时到达的对方消息保持 `delivered`，不启动计时；到期从本端 `messages` 移除；系统通知不参与阅后即焚。设置变化时立即对已有非系统消息重新应用计时/裁剪，未读消息不启动计时；关闭阅后即焚时取消全部定时器并清理相关 `expiresAt`。静态 `retention.ttlMs` 仍作为兼容 TTL 生效。
+- 消息保留与过期：`append()` 读取 `settings` 与 `room.policy.retention`；`maxMessages` 在追加及设置变化时裁剪消息列表；`burnAfterReadMs` 仅对 `status === 'read'` 的消息生效——对方消息与系统通知在页面活跃且实际可见、`markMessagesRead()` 将其标记为 `read` 后才写入 `expiresAt` 并启动定时器；己方消息在收到对方 `read-receipt` 前不写入 `expiresAt`，收到回执后才写入并启动定时器；后台或不可见时到达的对方消息与系统通知保持 `delivered`，不启动计时；到期从本端 `messages` 移除。设置变化时立即对已有消息（含系统通知）重新应用计时/裁剪，未读消息不启动计时；关闭阅后即焚时取消全部定时器并清理相关 `expiresAt`。静态 `retention.ttlMs` 仍作为兼容 TTL 生效。
 - 提供 `getState()` 与 `subscribe(listener)`，供表现层以不可变状态快照方式订阅。
 - 消息 ID 默认 `crypto.randomUUID()`，时间默认 `Date.now()`，可通过 `ChatSessionOptions` 注入，便于测试。
 
@@ -364,10 +364,10 @@ URL 房间规则：
 | `chat/components/ChatMenu.vue` | 右上角菜单按钮、分享 URL、打开状态面板与设置面板 |
 | `chat/components/StatusPanel.vue` | 状态面板：小屏底部抽屉、大屏居中弹窗，展示连接方式、状态、成员、房间 ID 与中继地址 |
 | `chat/components/RoomSettingsPanel.vue` | 房间设置面板：小屏底部抽屉、大屏居中弹窗，配置阅后即焚与消息数量并同步全房间 |
-| `chat/components/ChatComposer.vue` | 输入框、自适应高度、Enter 发送、Shift+Enter 换行、IME 防误触、发送按钮动画 |
+| `chat/components/ChatComposer.vue` | 输入框、自适应高度、Enter 发送、Shift+Enter 换行、IME 防误触、发送按钮动画；点击发送按钮不使输入框失焦（不关闭移动端软键盘） |
 | `chat/components/ChatMessage.vue` | 单条消息展示与入场动画；普通消息左右对齐，系统通知水平居中，发送方自己的文本消息在成功后显示单/双对钩；根节点带 `data-message-id` 供已读观察使用 |
 | `chat/composables/useChat.ts` | 将 `ChatSession` 的状态订阅、生命周期与 `send` / `updateSettings` / `markMessagesRead` 接到 Vue |
-| `chat/composables/useReadReceipts.ts` | 监听页面可见性、窗口焦点与消息可视区域，仅在页面活跃且对方消息实际可见时调用 `markMessagesRead` |
+| `chat/composables/useReadReceipts.ts` | 监听页面可见性、窗口焦点与消息可视区域，仅在页面活跃且对方消息或系统通知实际可见时调用 `markMessagesRead` |
 | `chat/errorMessage.ts` | 将领域错误码映射为用户可读文案 |
 | `style.css` | Tailwind v4 入口、主题 token、全局深色基础样式、隐藏滚动条、减少动效处理 |
 
@@ -378,7 +378,7 @@ URL 房间规则：
 - 页面只有消息区（含系统通知）、输入区、错误文本（仅错误时显示）与右上角菜单按钮；菜单、状态面板与设置面板仅在用户主动打开时出现。
 - 当前没有页眉、常驻状态栏、空状态、中心指示灯、常驻复制按钮、常驻设置按钮、消息气泡、时间戳、分隔线或提示文案；系统通知与菜单/状态/设置面板内功能性文案是唯一允许的提示性文本。
 - 当前消息组件渲染 `message.text` 与发送方状态对钩：系统消息（`kind === 'system'` 或 `author === 'system'`）水平居中、小号弱化文字；普通消息左右对齐；发送方自己的文本消息在 `status` 为 `sent`/`delivered` 时显示单对钩，`read` 时显示双对钩，`sending`/`failed`/`recalled` 不显示；对钩使用低对比 `text-muted`，带 `role="img"` 与 `aria-label="已发送"` / `"已读"`。未来媒体消息、引用、撤回、发送者名称在 UI 层按 `kind` / `sender` / `replyTo` / `status` 分支展示。
-- `useReadReceipts` 负责已读的浏览器活跃与可视判定：`document.visibilityState === 'visible'` 且 `document.hasFocus()` 时，才把位于消息区可视范围内（可见高度不少于 `min(消息高度, 24px)`）的对方消息 id 交给 `ChatSession.markMessagesRead(ids)`；监听 `visibilitychange`、`focus`、`pageshow`、消息渲染与 IntersectionObserver 变化。页面在后台、失焦、消息不在可视区域时不发送已读回执。
+- `useReadReceipts` 负责已读的浏览器活跃与可视判定：`document.visibilityState === 'visible'` 且 `document.hasFocus()` 时，才把位于消息区可视范围内（可见高度不少于 `min(消息高度, 24px)`）的对方消息与系统通知 id 交给 `ChatSession.markMessagesRead(ids)`；系统通知由应用层本地标记已读并参与阅后即焚计时，但不发送已读回执；监听 `visibilitychange`、`focus`、`pageshow`、消息渲染与 IntersectionObserver 变化。页面在后台、失焦、消息不在可视区域时不标记已读、不发送回执、不启动计时。
 - 具体视觉与动效规范见 `docs/design.md`。
 
 ### 4.5 `apps/web`
@@ -464,6 +464,8 @@ Trystero 发现并连接对端
 ### 5.3 发送消息
 
 ```text
+发送按钮 @pointerdown.prevent / @mousedown.prevent（阻止焦点转移，保持 textarea 焦点与移动端软键盘）
+  → click / submit
 ChatComposer.submit()
   → 校验非空、ready、未重复提交
   → ChatPage.handleSend(text)
@@ -498,11 +500,13 @@ UI 活跃与可视检测（useReadReceipts）
   → 监听消息渲染、IntersectionObserver、visibilitychange、focus、pageshow
   → 仅当 document.visibilityState === 'visible' 且 document.hasFocus()
      且消息元素在消息区中的可见高度 >= min(消息高度, 24px)
-  → 收集当前可见的对方未读消息 id → ChatSession.markMessagesRead(ids)
-      → 取请求中最新对方消息作为读取位置
+  → 收集当前可见的对方未读消息与系统通知 id → ChatSession.markMessagesRead(ids)
+      → 请求中的系统通知仅在本地标记为 read（不发送 read-receipt）
+      → 若开启阅后即焚，为系统通知写入 expiresAt = now + burnAfterReadMs 并启动本端计时
+      → 取请求中最新非系统对方消息作为读取位置
       → 截至该位置的对方文本消息 status: 'read'
       → 若开启阅后即焚，写入 expiresAt = now + burnAfterReadMs 并启动本端计时
-      → transport.sendControl({ type: 'read-receipt', readerId, messageId })
+      → 仅在对方消息新变为已读时 transport.sendControl({ type: 'read-receipt', readerId, messageId })
           → 与 room-settings 相同的密文控制通道（AAD roomId\0control；中继以 c. 前缀转发）
 
 对端收到 read-receipt
@@ -514,7 +518,7 @@ UI 活跃与可视检测（useReadReceipts）
   → UI 将对应消息的单对钩切换为双对钩
 ```
 
-页面在后台、标签页隐藏、窗口失焦、消息未进入可视区域或脚本暂停时不会发送回执；恢复前台且消息可见后再补发。发送方在收到回执前，自己的消息保持 `sent` 单对钩且不参与阅后即焚计时（不写 `expiresAt`、不启动定时器），因此对方未读时不会提前消失。
+页面在后台、标签页隐藏、窗口失焦、消息未进入可视区域或脚本暂停时不会标记已读、不会发送回执，也不会启动阅后即焚计时（系统通知与对方消息一致）；恢复前台且消息可见后再补发/补记已读。发送方在收到回执前，自己的消息保持 `sent` 单对钩且不参与阅后即焚计时（不写 `expiresAt`、不启动定时器），因此对方未读时不会提前消失。
 
 ### 5.5 自动降级到中继
 
@@ -557,19 +561,19 @@ Trystero room.ready 成功，但信令不可用或 P2P 未建立
 ```text
 消息发送或接收
   → ChatSession.append()
-      → 非系统消息仅当 status === 'read' 且 burnAfterReadMs 生效时写入 expiresAt = 本地 now + burnAfterReadMs
-      → 对方消息初始 status: 'delivered'（未读）：不设置 expiresAt，不启动定时器
+      → 仅当 status === 'read' 且 burnAfterReadMs 生效时写入 expiresAt = 本地 now + burnAfterReadMs
+      → 对方消息与系统通知初始 status: 'delivered'（未读）：不设置 expiresAt，不启动定时器
       → 己方消息等待对方回执（未读）：不设置 expiresAt，不启动定时器
       → 按 maxMessages（动态设置优先于 RoomPolicy.retention.maxMessages）裁剪最近消息
       → syncExpiryTimers 为带 expiresAt 的消息启动 setTimeout
       → 定时器到期：从本端 state.messages 移除该消息（不通知对端、不持久化）
-      → 系统通知不参与阅后即焚
 
-本端页面活跃且实际看到对方消息
+本端页面活跃且实际看到对方消息或系统通知
   → useReadReceipts → markMessagesRead(ids)
+      → 可见系统通知在本地 status: 'read'，开启阅后即焚时写入 expiresAt = now + burnAfterReadMs 并启动定时器，不发送 read-receipt
       → 截至最新可见对方消息的对方文本消息 status: 'read'
       → 若 burnAfterReadMs 生效，对新变为已读的对方消息写入 expiresAt = now + 新值并启动定时器
-      → 发送 read-receipt 回执
+      → 仅在对方消息新变为已读时发送 read-receipt 回执
 
 收到对方 read-receipt
   → applyReadReceipt()
@@ -580,9 +584,9 @@ Trystero room.ready 成功，但信令不可用或 P2P 未建立
 
 设置变化
   → applySettings()
-      → 阅后即焚配置变化：对所有已有非系统消息重新应用计时——
-          已读消息（status === 'read'，含已读对方消息与已读己方消息）重置 expiresAt = now + 新值；
-          未读消息（含后台/不可见的对方消息与未读己方消息）保持无 expiresAt 且不启动定时器；
+      → 阅后即焚配置变化：对所有已有消息（含系统通知）重新应用计时——
+          已读消息（status === 'read'，含已读对方消息、已读系统通知与已读己方消息）重置 expiresAt = now + 新值；
+          未读消息（含后台/不可见的对方消息、系统通知与未读己方消息）保持无 expiresAt 且不启动定时器；
           关闭时清理相关 expiresAt
       → 消息数量配置变化：立即裁剪已有消息列表
       → 同步清理已移除消息的定时器 / 重排计时器
