@@ -36,7 +36,6 @@ export class FallbackChatTransport implements ChatTransport {
   private primaryFailed = false
   private fallbackTimer: ReturnType<typeof setTimeout> | null = null
   private relayJoinPromise: Promise<void> | null = null
-  private activating: Promise<boolean> | null = null
   private closed = false
 
   constructor(
@@ -58,7 +57,6 @@ export class FallbackChatTransport implements ChatTransport {
     this.relayParticipants = []
     this.relayJoined = false
     this.primaryFailed = false
-    this.activating = null
 
     try {
       await this.primary.join(room, this.primaryHandlers)
@@ -71,7 +69,7 @@ export class FallbackChatTransport implements ChatTransport {
     } catch {
       if (this.closed) throw new Error('chat transport closed')
       this.primaryFailed = true
-      const activated = await this.fallbackToRelay()
+      const activated = await this.fallbackToRelay(false)
       if (!activated) throw new Error('all transports failed')
     }
 
@@ -90,7 +88,7 @@ export class FallbackChatTransport implements ChatTransport {
     try {
       await this.primary.send(payload)
     } catch (error) {
-      if (!this.closed && (await this.fallbackToRelayForSend())) {
+      if (!this.closed && (await this.fallbackToRelay(true))) {
         await this.relay.send(payload)
         return
       }
@@ -108,7 +106,7 @@ export class FallbackChatTransport implements ChatTransport {
     this.relayParticipants = []
     this.relayJoined = false
     this.primaryFailed = false
-    this.activating = null
+    this.relayJoinPromise = null
 
     await Promise.allSettled([this.primary.leave(), this.relay.leave()])
   }
@@ -138,7 +136,7 @@ export class FallbackChatTransport implements ChatTransport {
         return
       }
 
-      void this.fallbackToRelay().then((activated) => {
+      void this.fallbackToRelay(false).then((activated) => {
         if (activated || this.closed || this.active !== 'primary' || this.hasPrimaryPeer()) return
         this.handlers?.onError({ code: 'relay-failed' })
       })
@@ -158,11 +156,12 @@ export class FallbackChatTransport implements ChatTransport {
         return
       }
       if (this.active !== 'primary') return
+
       if (this.hasPrimaryPeer()) {
         if (this.relayJoined) this.stopRelayProbe()
         return
       }
-      if (this.hasRelayPeer()) void this.activateRelay()
+      if (this.hasRelayPeer()) this.adoptRelay()
     },
     onError: (error) => {
       if (this.closed) return
@@ -197,7 +196,7 @@ export class FallbackChatTransport implements ChatTransport {
         if (this.relayJoined) this.stopRelayProbe()
         return
       }
-      if (this.hasRelayPeer()) await this.activateRelay()
+      if (this.hasRelayPeer()) this.adoptRelay()
     } catch {
       this.scheduleRelayProbe()
     }
@@ -221,7 +220,7 @@ export class FallbackChatTransport implements ChatTransport {
           return
         }
         if (this.active === 'primary' && this.hasRelayPeer()) {
-          void this.activateRelay()
+          this.adoptRelay()
         }
       })
       .finally(() => {
@@ -231,54 +230,21 @@ export class FallbackChatTransport implements ChatTransport {
     return this.relayJoinPromise
   }
 
-  private fallbackToRelay(): Promise<boolean> {
-    return this.tryFallback(false)
-  }
-
-  private fallbackToRelayForSend(): Promise<boolean> {
-    return this.tryFallback(true)
-  }
-
-  private async tryFallback(requireRelayPeer: boolean): Promise<boolean> {
+  private async fallbackToRelay(requireRelayPeer: boolean): Promise<boolean> {
     if (this.closed) return false
-    if (this.active === 'relay') return true
-    if (!requireRelayPeer && this.hasPrimaryPeer()) return false
+    if (this.isUsingRelay()) return true
 
     try {
       await this.ensureRelayJoined()
       if (this.closed) return false
       if (this.isUsingRelay()) return true
-      if (!requireRelayPeer && this.hasPrimaryPeer()) return false
       if (requireRelayPeer && !this.hasRelayPeer()) return false
-      return await this.activateRelay()
+
+      this.adoptRelay()
+      return true
     } catch {
       return false
     }
-  }
-
-  private activateRelay(): Promise<boolean> {
-    if (this.closed) return Promise.resolve(false)
-    if (this.active === 'relay') return Promise.resolve(true)
-    if (!this.relayJoined) return Promise.resolve(false)
-    if (this.activating) return this.activating
-
-    this.activating = this.relay
-      .activate()
-      .then(() => {
-        if (this.closed) return false
-        if (this.active === 'primary' && this.hasPrimaryPeer()) {
-          this.stopRelayProbe()
-          return false
-        }
-        this.adoptRelay()
-        return true
-      })
-      .catch(() => false)
-      .finally(() => {
-        this.activating = null
-      })
-
-    return this.activating
   }
 
   private adoptRelay(): void {

@@ -1,621 +1,751 @@
+import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Duplex } from 'node:stream'
+import Redis from 'ioredis'
+import { WebSocketServer, WebSocket, type RawData } from 'ws'
 
 export const RELAY_PATH = '/api/relay'
+export const MAX_WS_MESSAGE_BYTES = 96 * 1024
 
-type RelayMode = 'p2p' | 'relay'
+const ID_PATTERN = /^[A-Za-z0-9_-]{8,128}$/
+const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]{16,128}$/
+const MAX_DISPLAY_NAME_LENGTH = 64
+const MAX_PAYLOAD_LENGTH = 65_536
+const MAX_CONNECTIONS_PER_ROOM = 64
+const CLIENT_TIMEOUT_MS = 45_000
+const ROOM_TTL_SECONDS = 86_400
+const CHANNEL_PREFIX = 'nihil:relay:room:'
 
 interface RelayParticipant {
   readonly id: string
   readonly displayName: string
 }
 
-interface RelayPollResult {
-  readonly mode: RelayMode
-  readonly participants: readonly RelayParticipant[]
-  readonly messages: readonly string[]
-}
-
 interface RelayClientRecord {
+  readonly clientId: string
   readonly displayName: string
   readonly lastSeen: number
 }
 
-interface ClientInput {
-  readonly room: string
-  readonly client: string
+type RelayEvent =
+  | { readonly type: 'presence'; readonly participants: readonly RelayParticipant[] }
+  | { readonly type: 'message'; readonly from: string; readonly payload: string }
+
+type ClientFrame =
+  | {
+      readonly type: 'join'
+      readonly room: string
+      readonly client: string
+      readonly displayName: string
+    }
+  | { readonly type: 'message'; readonly payload: string }
+  | { readonly type: 'heartbeat' }
+  | { readonly type: 'leave' }
+
+type ServerFrame =
+  | { readonly type: 'presence'; readonly participants: readonly RelayParticipant[] }
+  | { readonly type: 'message'; readonly payload: string }
+  | { readonly type: 'error'; readonly code: string }
+
+export interface RelayBroker {
+  readonly kind: 'memory' | 'redis' | 'unavailable'
+  health(): Promise<boolean>
+  subscribe(room: string, listener: (event: RelayEvent) => void): Promise<() => Promise<void>>
+  join(
+    room: string,
+    connectionId: string,
+    clientId: string,
+    displayName: string,
+  ): Promise<readonly RelayParticipant[]>
+  heartbeat(room: string, connectionId: string): Promise<void>
+  leave(room: string, connectionId: string): Promise<void>
+  send(room: string, from: string, payload: string): Promise<void>
+  close(): Promise<void>
 }
 
-interface PollInput extends ClientInput {
-  readonly displayName: string
+export interface RelayRuntime {
+  readonly kind: RelayBroker['kind']
+  health(): Promise<boolean>
+  attachSocket(ws: WebSocket): void
+  handleHttp(request: IncomingMessage, response: ServerResponse): void
+  handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void
+  close(): void
 }
 
-interface SendInput extends ClientInput {
-  readonly payload: string
+export interface CreateRelayOptions {
+  readonly broker?: RelayBroker
+  readonly env?: Record<string, string | undefined>
 }
 
-interface RelayStore {
-  readonly kind: 'memory' | 'redis'
-  poll(input: PollInput): Promise<RelayPollResult>
-  send(input: SendInput): Promise<void>
-  activate(input: ClientInput): Promise<void>
-  leave(input: ClientInput): Promise<void>
-}
-
-interface RelayHandler {
-  fetch(request: Request): Promise<Response>
-}
-
-type RedisCommand = readonly (string | number)[]
-
-const ID_PATTERN = /^[A-Za-z0-9_-]{8,128}$/
-const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]{16,128}$/
-const MAX_DISPLAY_NAME_LENGTH = 64
-const MAX_PAYLOAD_LENGTH = 65_536
-const MAX_BODY_BYTES = 96 * 1024
-const MAX_CLIENTS_PER_ROOM = 64
-const MAX_INBOX_MESSAGES = 100
-const MAX_POLL_MESSAGES = 100
-const CLIENT_TIMEOUT_MS = 10_000
-const INBOX_TTL_SECONDS = 180
-const ROOM_TTL_SECONDS = 86_400
-const MODE_TTL_SECONDS = 600
-const MODE_RELAY = 'relay'
-
-class RelayHttpError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message)
-  }
-}
-
-class MemoryRelayStore implements RelayStore {
+class MemoryRelayBroker implements RelayBroker {
   readonly kind = 'memory' as const
   private readonly rooms = new Map<
     string,
     {
       clients: Map<string, RelayClientRecord>
-      mode: boolean
-      modeExpiresAt: number
-      inboxes: Map<string, string[]>
+      listeners: Set<(event: RelayEvent) => void>
     }
   >()
 
-  async poll(input: PollInput): Promise<RelayPollResult> {
-    const now = Date.now()
-    const room = this.rooms.get(input.room) ?? {
+  async health(): Promise<boolean> {
+    return true
+  }
+
+  async subscribe(
+    room: string,
+    listener: (event: RelayEvent) => void,
+  ): Promise<() => Promise<void>> {
+    const state = this.getRoom(room)
+    state.listeners.add(listener)
+
+    return async () => {
+      state.listeners.delete(listener)
+    }
+  }
+
+  async join(
+    room: string,
+    connectionId: string,
+    clientId: string,
+    displayName: string,
+  ): Promise<readonly RelayParticipant[]> {
+    const state = this.getRoom(room)
+    this.prune(state)
+
+    if (!state.clients.has(connectionId) && state.clients.size >= MAX_CONNECTIONS_PER_ROOM) {
+      throw new Error('room-full')
+    }
+
+    state.clients.set(connectionId, { clientId, displayName, lastSeen: Date.now() })
+    const participants = this.participants(state)
+    this.publish(state, { type: 'presence', participants })
+    return participants
+  }
+
+  async heartbeat(room: string, connectionId: string): Promise<void> {
+    const state = this.rooms.get(room)
+    if (!state) return
+
+    const record = state.clients.get(connectionId)
+    if (record) state.clients.set(connectionId, { ...record, lastSeen: Date.now() })
+    if (this.prune(state)) {
+      this.publish(state, { type: 'presence', participants: this.participants(state) })
+    }
+  }
+
+  async leave(room: string, connectionId: string): Promise<void> {
+    const state = this.rooms.get(room)
+    if (!state) return
+
+    state.clients.delete(connectionId)
+    this.prune(state)
+    this.publish(state, { type: 'presence', participants: this.participants(state) })
+  }
+
+  async send(room: string, from: string, payload: string): Promise<void> {
+    const state = this.rooms.get(room)
+    if (!state) return
+    this.publish(state, { type: 'message', from, payload })
+  }
+
+  async close(): Promise<void> {
+    this.rooms.clear()
+  }
+
+  private getRoom(room: string) {
+    const existing = this.rooms.get(room)
+    if (existing) return existing
+
+    const created = {
       clients: new Map<string, RelayClientRecord>(),
-      mode: false,
-      modeExpiresAt: 0,
-      inboxes: new Map<string, string[]>(),
+      listeners: new Set<(event: RelayEvent) => void>(),
     }
-    this.rooms.set(input.room, room)
-
-    this.prune(room, now)
-
-    if (!room.clients.has(input.client) && room.clients.size >= MAX_CLIENTS_PER_ROOM) {
-      throw new RelayHttpError(409, 'room-full')
-    }
-
-    room.clients.set(input.client, {
-      displayName: input.displayName,
-      lastSeen: now,
-    })
-
-    if (room.mode && room.modeExpiresAt <= now) {
-      room.mode = false
-      room.modeExpiresAt = 0
-    } else if (room.mode) {
-      room.modeExpiresAt = now + MODE_TTL_SECONDS * 1000
-    }
-
-    const inbox = room.inboxes.get(input.client) ?? []
-    const messages = inbox.splice(0, MAX_POLL_MESSAGES)
-
-    return {
-      mode: room.mode ? 'relay' : 'p2p',
-      participants: this.participants(room),
-      messages,
-    }
+    this.rooms.set(room, created)
+    return created
   }
 
-  async send(input: SendInput): Promise<void> {
-    const now = Date.now()
-    const room = this.rooms.get(input.room)
-    if (!room) throw new RelayHttpError(409, 'relay-inactive')
-
-    this.prune(room, now)
-    const sender = room.clients.get(input.client)
-    if (!sender) throw new RelayHttpError(409, 'relay-inactive')
-    if (!room.mode || room.modeExpiresAt <= now) {
-      throw new RelayHttpError(409, 'relay-inactive')
+  private prune(state: { clients: Map<string, RelayClientRecord> }): boolean {
+    const cutoff = Date.now() - CLIENT_TIMEOUT_MS
+    let changed = false
+    for (const [id, record] of state.clients) {
+      if (record.lastSeen >= cutoff) continue
+      state.clients.delete(id)
+      changed = true
     }
-
-    room.modeExpiresAt = now + MODE_TTL_SECONDS * 1000
-
-    for (const id of room.clients.keys()) {
-      if (id === input.client) continue
-
-      const inbox = room.inboxes.get(id) ?? []
-      inbox.push(input.payload)
-      if (inbox.length > MAX_INBOX_MESSAGES) {
-        inbox.splice(0, inbox.length - MAX_INBOX_MESSAGES)
-      }
-      room.inboxes.set(id, inbox)
-    }
+    return changed
   }
 
-  async activate(input: ClientInput): Promise<void> {
-    const now = Date.now()
-    const room = this.rooms.get(input.room)
-    if (!room) throw new RelayHttpError(409, 'relay-inactive')
-
-    this.prune(room, now)
-    if (!room.clients.has(input.client)) throw new RelayHttpError(409, 'relay-inactive')
-
-    room.mode = true
-    room.modeExpiresAt = now + MODE_TTL_SECONDS * 1000
-  }
-
-  async leave(input: ClientInput): Promise<void> {
-    const room = this.rooms.get(input.room)
-    if (!room) return
-
-    room.clients.delete(input.client)
-    room.inboxes.delete(input.client)
-
-    if (room.clients.size === 0) {
-      this.rooms.delete(input.room)
-    }
-  }
-
-  private prune(
-    room: {
-      clients: Map<string, RelayClientRecord>
-      inboxes: Map<string, string[]>
-    },
-    now: number,
-  ): void {
-    for (const [id, record] of room.clients) {
-      if (now - record.lastSeen <= CLIENT_TIMEOUT_MS) continue
-      room.clients.delete(id)
-      room.inboxes.delete(id)
-    }
-  }
-
-  private participants(room: {
+  private participants(state: {
     clients: Map<string, RelayClientRecord>
   }): RelayParticipant[] {
-    return [...room.clients.entries()].map(([id, record]) => ({
-      id,
-      displayName: record.displayName,
-    }))
+    const unique = new Map<string, RelayParticipant>()
+    for (const record of state.clients.values()) {
+      unique.set(record.clientId, { id: record.clientId, displayName: record.displayName })
+    }
+    return [...unique.values()]
+  }
+
+  private publish(
+    state: { listeners: Set<(event: RelayEvent) => void> },
+    event: RelayEvent,
+  ): void {
+    for (const listener of state.listeners) listener(event)
   }
 }
 
-class UpstashRelayStore implements RelayStore {
+class RedisRelayBroker implements RelayBroker {
   readonly kind = 'redis' as const
-  private readonly baseUrl: string
+  private readonly publisher: Redis
+  private readonly subscriber: Redis
+  private readonly roomListeners = new Map<string, Set<(event: RelayEvent) => void>>()
+  private ready: Promise<void> | null = null
 
-  constructor(
-    baseUrl: string,
-    private readonly token: string,
-  ) {
-    this.baseUrl = baseUrl.replace(/\/+$/g, '')
-  }
-
-  async poll(input: PollInput): Promise<RelayPollResult> {
-    const now = Date.now()
-    const clientsKey = roomKey(input.room, 'clients')
-    const replies = await this.pipeline([
-      ['HSET', clientsKey, input.client, encodeClientRecord(input.displayName, now)],
-      ['EXPIRE', clientsKey, ROOM_TTL_SECONDS],
-      ['HGETALL', clientsKey],
-      ['GET', roomKey(input.room, 'mode')],
-      ['LPOP', inboxKey(input.room, input.client), MAX_POLL_MESSAGES],
-    ])
-
-    const clients = parseClientMap(replies[2])
-    if (clients.size > MAX_CLIENTS_PER_ROOM) {
-      await this.pipeline([['HDEL', clientsKey, input.client]])
-      throw new RelayHttpError(409, 'room-full')
+  constructor(url: string) {
+    const options = {
+      lazyConnect: true,
+      maxRetriesPerRequest: null,
+      connectTimeout: 5_000,
     }
+    this.publisher = new Redis(url, options)
+    this.subscriber = this.publisher.duplicate()
+    this.publisher.on('error', () => undefined)
+    this.subscriber.on('error', () => undefined)
+    this.subscriber.on('message', (channel, message) => {
+      const room = channel.slice(CHANNEL_PREFIX.length)
+      const listeners = this.roomListeners.get(room)
+      if (!listeners) return
 
-    const nowAfter = Date.now()
-    const stale = [...clients.entries()]
-      .filter(
-        ([id, record]) =>
-          id !== input.client && nowAfter - record.lastSeen > CLIENT_TIMEOUT_MS,
-      )
-      .map(([id]) => id)
-
-    for (const id of stale) clients.delete(id)
-
-    const mode = replies[3] === MODE_RELAY ? 'relay' : 'p2p'
-    const cleanup: RedisCommand[] = []
-    if (stale.length > 0) cleanup.push(['HDEL', clientsKey, ...stale])
-    if (mode === 'relay') cleanup.push(['EXPIRE', roomKey(input.room, 'mode'), MODE_TTL_SECONDS])
-    if (cleanup.length > 0) await this.pipeline(cleanup)
-
-    return {
-      mode,
-      participants: [...clients.entries()].map(([id, record]) => ({
-        id,
-        displayName: record.displayName,
-      })),
-      messages: parseStringArray(replies[4]),
-    }
-  }
-
-  async send(input: SendInput): Promise<void> {
-    const now = Date.now()
-    const clientsKey = roomKey(input.room, 'clients')
-    const modeKey = roomKey(input.room, 'mode')
-    const replies = await this.pipeline([
-      ['HGET', clientsKey, input.client],
-      ['GET', modeKey],
-      ['HGETALL', clientsKey],
-    ])
-
-    const sender = parseClientRecord(replies[0])
-    if (!sender || now - sender.lastSeen > CLIENT_TIMEOUT_MS) {
-      throw new RelayHttpError(409, 'relay-inactive')
-    }
-    if (replies[1] !== MODE_RELAY) throw new RelayHttpError(409, 'relay-inactive')
-
-    const clients = parseClientMap(replies[2])
-    const commands: RedisCommand[] = []
-    for (const [id, record] of clients) {
-      if (id === input.client) continue
-      if (now - record.lastSeen > CLIENT_TIMEOUT_MS) continue
-
-      const key = inboxKey(input.room, id)
-      commands.push(
-        ['RPUSH', key, input.payload],
-        ['EXPIRE', key, INBOX_TTL_SECONDS],
-        ['LTRIM', key, -MAX_INBOX_MESSAGES, -1],
-      )
-    }
-
-    if (commands.length > 0) {
-      commands.push(['EXPIRE', modeKey, MODE_TTL_SECONDS])
-      await this.pipeline(commands)
-    }
-  }
-
-  async activate(input: ClientInput): Promise<void> {
-    const clientsKey = roomKey(input.room, 'clients')
-    const sender = parseClientRecord(await this.command(['HGET', clientsKey, input.client]))
-    if (!sender || Date.now() - sender.lastSeen > CLIENT_TIMEOUT_MS) {
-      throw new RelayHttpError(409, 'relay-inactive')
-    }
-
-    await this.command(['SET', roomKey(input.room, 'mode'), MODE_RELAY, 'EX', MODE_TTL_SECONDS])
-  }
-
-  async leave(input: ClientInput): Promise<void> {
-    const clientsKey = roomKey(input.room, 'clients')
-    const replies = await this.pipeline([
-      ['HDEL', clientsKey, input.client],
-      ['DEL', inboxKey(input.room, input.client)],
-      ['HLEN', clientsKey],
-    ])
-
-    if (parseNumber(replies[2]) === 0) {
-      await this.command(['DEL', roomKey(input.room, 'mode')])
-    }
-  }
-
-  private async command(args: RedisCommand): Promise<unknown> {
-    const reply = await this.request<{ result?: unknown }>(this.baseUrl, args)
-    return reply.result
-  }
-
-  private async pipeline(commands: readonly RedisCommand[]): Promise<unknown[]> {
-    const replies = await this.request<unknown[]>(`${this.baseUrl}/pipeline`, commands)
-    return replies.map((reply) => {
-      if (isRecord(reply)) {
-        if (typeof reply.error === 'string') throw new Error('redis pipeline failed')
-        return reply.result
-      }
-      return undefined
+      const event = parseRelayEvent(message)
+      if (!event) return
+      for (const listener of listeners) listener(event)
     })
   }
 
-  private async request<T>(url: string, body: unknown): Promise<T> {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(body),
-    })
-
-    let payload: unknown
+  async health(): Promise<boolean> {
     try {
-      payload = await response.json()
+      await this.ensureConnected()
+      return (await this.publisher.ping()) === 'PONG'
     } catch {
-      throw new Error('redis response was not json')
+      return false
+    }
+  }
+
+  async subscribe(
+    room: string,
+    listener: (event: RelayEvent) => void,
+  ): Promise<() => Promise<void>> {
+    await this.ensureConnected()
+    let listeners = this.roomListeners.get(room)
+    if (!listeners) {
+      listeners = new Set()
+      this.roomListeners.set(room, listeners)
+    }
+    listeners.add(listener)
+
+    if (listeners.size === 1) await this.subscriber.subscribe(channelFor(room))
+
+    return async () => {
+      const current = this.roomListeners.get(room)
+      if (!current) return
+      current.delete(listener)
+      if (current.size === 0) {
+        this.roomListeners.delete(room)
+        await this.subscriber.unsubscribe(channelFor(room)).catch(() => undefined)
+      }
+    }
+  }
+
+  async join(
+    room: string,
+    connectionId: string,
+    clientId: string,
+    displayName: string,
+  ): Promise<readonly RelayParticipant[]> {
+    await this.ensureConnected()
+    const key = clientsKey(room)
+    await this.pruneAndRead(room)
+
+    const existing = await this.publisher.hexists(key, connectionId)
+    const connectionCount = await this.publisher.hlen(key)
+    if (!existing && connectionCount >= MAX_CONNECTIONS_PER_ROOM) {
+      throw new Error('room-full')
     }
 
-    if (!response.ok) throw new Error('redis request failed')
-    if (isRecord(payload) && typeof payload.error === 'string') {
-      throw new Error('redis request failed')
+    await this.publisher.hset(
+      key,
+      connectionId,
+      encodeClientRecord({ clientId, displayName, lastSeen: Date.now() }),
+    )
+    await this.publisher.expire(key, ROOM_TTL_SECONDS)
+    const { participants } = await this.pruneAndRead(room)
+    await this.publish(room, { type: 'presence', participants })
+    return participants
+  }
+
+  async heartbeat(room: string, connectionId: string): Promise<void> {
+    await this.ensureConnected()
+    const key = clientsKey(room)
+    const encoded = await this.publisher.hget(key, connectionId)
+    const record = parseClientRecord(encoded)
+    if (!record) return
+
+    await this.publisher.hset(
+      key,
+      connectionId,
+      encodeClientRecord({ ...record, lastSeen: Date.now() }),
+    )
+    const { participants, changed } = await this.pruneAndRead(room)
+    if (changed) await this.publish(room, { type: 'presence', participants })
+  }
+
+  async leave(room: string, connectionId: string): Promise<void> {
+    await this.ensureConnected()
+    await this.publisher.hdel(clientsKey(room), connectionId)
+    const { participants } = await this.pruneAndRead(room)
+    await this.publish(room, { type: 'presence', participants })
+  }
+
+  async send(room: string, from: string, payload: string): Promise<void> {
+    await this.ensureConnected()
+    await this.publish(room, { type: 'message', from, payload })
+  }
+
+  async close(): Promise<void> {
+    this.roomListeners.clear()
+    this.publisher.disconnect()
+    this.subscriber.disconnect()
+  }
+
+  private ensureConnected(): Promise<void> {
+    if (!this.ready) {
+      this.ready = Promise.all([
+        connectRedisClient(this.publisher),
+        connectRedisClient(this.subscriber),
+      ])
+        .then(() => undefined)
+        .catch((error: unknown) => {
+          this.ready = null
+          throw error
+        })
+    }
+    return this.ready
+  }
+
+  private async publish(room: string, event: RelayEvent): Promise<void> {
+    await this.publisher.publish(channelFor(room), JSON.stringify(event))
+  }
+
+  private async pruneAndRead(room: string): Promise<{
+    participants: RelayParticipant[]
+    changed: boolean
+  }> {
+    const key = clientsKey(room)
+    const raw = await this.publisher.hgetall(key)
+    const now = Date.now()
+    const stale: string[] = []
+    const records: RelayClientRecord[] = []
+
+    for (const [connectionId, encoded] of Object.entries(raw)) {
+      const record = parseClientRecord(encoded)
+      if (!record || now - record.lastSeen > CLIENT_TIMEOUT_MS) {
+        stale.push(connectionId)
+        continue
+      }
+      records.push(record)
     }
 
-    return payload as T
+    if (stale.length > 0) await this.publisher.hdel(key, ...stale)
+
+    const unique = new Map<string, RelayParticipant>()
+    for (const record of records) {
+      unique.set(record.clientId, { id: record.clientId, displayName: record.displayName })
+    }
+
+    return { participants: [...unique.values()], changed: stale.length > 0 }
   }
 }
 
-export function createMemoryRelayStore(): RelayStore {
-  return new MemoryRelayStore()
-}
+class UnavailableRelayBroker implements RelayBroker {
+  readonly kind = 'unavailable' as const
 
-export function resolveRelayStore(
-  env: Record<string, string | undefined> = process.env,
-): RelayStore | null {
-  if (env.UPSTASH_REDIS_REST_URL && env.UPSTASH_REDIS_REST_TOKEN) {
-    return new UpstashRelayStore(env.UPSTASH_REDIS_REST_URL, env.UPSTASH_REDIS_REST_TOKEN)
-  }
-  if (env.KV_REST_API_URL && env.KV_REST_API_TOKEN) {
-    return new UpstashRelayStore(env.KV_REST_API_URL, env.KV_REST_API_TOKEN)
+  async health(): Promise<boolean> {
+    return false
   }
 
-  if (env.VERCEL_ENV === 'production' || env.VERCEL_ENV === 'preview') return null
-  return new MemoryRelayStore()
+  async subscribe(): Promise<() => Promise<void>> {
+    throw new Error('relay unavailable')
+  }
+
+  async join(): Promise<readonly RelayParticipant[]> {
+    throw new Error('relay unavailable')
+  }
+
+  async heartbeat(): Promise<void> {
+    throw new Error('relay unavailable')
+  }
+
+  async leave(): Promise<void> {
+    throw new Error('relay unavailable')
+  }
+
+  async send(): Promise<void> {
+    throw new Error('relay unavailable')
+  }
+
+  async close(): Promise<void> {
+    return
+  }
 }
 
-export function createRelayHandler(store?: RelayStore | null): RelayHandler {
-  const resolved = store === undefined ? resolveRelayStore() : store
+export function createRelayRuntime(options: CreateRelayOptions = {}): RelayRuntime {
+  const broker = options.broker ?? createBroker(options.env ?? process.env)
+  let wss: WebSocketServer | null = null
+
+  const attachSocket = (ws: WebSocket): void => {
+    handleSocket(ws, broker)
+  }
+
   return {
-    fetch: (request) => handleRelayRequest(request, resolved),
+    kind: broker.kind,
+    health: () => broker.health(),
+    attachSocket,
+    handleHttp: (request, response) => {
+      void handleHttpRequest(request, response, broker)
+    },
+    handleUpgrade: (request, socket, head) => {
+      if (requestPathname(request) !== RELAY_PATH) return
+
+      if (!wss) {
+        wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_MESSAGE_BYTES })
+        wss.on('connection', (ws) => attachSocket(ws))
+      }
+
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss?.emit('connection', ws, request)
+      })
+    },
+    close: () => {
+      wss?.close()
+      void broker.close()
+    },
   }
 }
 
-export function createRelayMiddleware(handler: RelayHandler) {
-  return (request: IncomingMessage, response: ServerResponse, next: (error?: unknown) => void) => {
-    const url = new URL(request.url ?? '/', 'http://localhost')
-    if (url.pathname !== RELAY_PATH) {
-      next()
+function createBroker(env: Record<string, string | undefined>): RelayBroker {
+  const redisUrl = env.REDIS_URL?.trim()
+  if (redisUrl) return new RedisRelayBroker(redisUrl)
+
+  if (env.VERCEL_ENV === 'production' || env.VERCEL_ENV === 'preview') {
+    return new UnavailableRelayBroker()
+  }
+  return new MemoryRelayBroker()
+}
+
+function handleSocket(ws: WebSocket, broker: RelayBroker): void {
+  const connectionId = randomUUID()
+  let joined = false
+  let cleaned = false
+  let room: string | null = null
+  let unsubscribe: (() => Promise<void>) | null = null
+
+  const send = (frame: ServerFrame): void => {
+    if (ws.readyState !== WebSocket.OPEN) return
+    ws.send(JSON.stringify(frame))
+  }
+
+  const cleanup = async (): Promise<void> => {
+    if (cleaned) return
+    cleaned = true
+
+    try {
+      if (joined && room) await broker.leave(room, connectionId)
+    } catch {
+      // Best-effort cleanup; Redis presence also expires by TTL.
+    }
+    try {
+      await unsubscribe?.()
+    } catch {
+      // Best-effort cleanup.
+    }
+    joined = false
+    unsubscribe = null
+  }
+
+  const handleMessage = async (data: RawData): Promise<void> => {
+    const frame = parseClientFrame(data)
+    if (!frame) return
+
+    if (frame.type === 'join') {
+      if (joined) return
+
+      const roomId = validateRoom(frame.room)
+      const clientId = validateId(frame.client)
+      const displayName = validateDisplayName(frame.displayName)
+      if (!roomId || !clientId || !displayName) {
+        send({ type: 'error', code: 'invalid-request' })
+        ws.close()
+        return
+      }
+
+      room = roomId
+      try {
+        unsubscribe = await broker.subscribe(room, (event) => {
+          if (event.type === 'presence') {
+            send({ type: 'presence', participants: event.participants })
+            return
+          }
+          if (event.from !== connectionId) send({ type: 'message', payload: event.payload })
+        })
+        joined = true
+        const participants = await broker.join(room, connectionId, clientId, displayName)
+        if (ws.readyState !== WebSocket.OPEN) {
+          await broker.leave(room, connectionId).catch(() => undefined)
+          return
+        }
+        send({ type: 'presence', participants })
+      } catch {
+        await cleanup()
+        send({ type: 'error', code: 'relay-failed' })
+        ws.close()
+      }
       return
     }
 
-    void forwardToHandler(request, response, handler, url)
+    if (!joined || !room) return
+
+    if (frame.type === 'message') {
+      const payload = validatePayload(frame.payload)
+      if (!payload) return
+      try {
+        await broker.send(room, connectionId, payload)
+      } catch {
+        send({ type: 'error', code: 'relay-failed' })
+      }
+      return
+    }
+
+    if (frame.type === 'heartbeat') {
+      try {
+        await broker.heartbeat(room, connectionId)
+      } catch {
+        // The next heartbeat or reconnect will recover.
+      }
+      return
+    }
+
+    if (frame.type === 'leave') {
+      await cleanup()
+      ws.close(1000)
+    }
   }
+
+  ws.on('message', (data) => {
+    void handleMessage(data)
+  })
+  ws.on('close', () => {
+    void cleanup()
+  })
+  ws.on('error', () => {
+    ws.close()
+  })
 }
 
-async function forwardToHandler(
+async function handleHttpRequest(
   request: IncomingMessage,
   response: ServerResponse,
-  handler: RelayHandler,
-  url: URL,
+  broker: RelayBroker,
 ): Promise<void> {
-  try {
-    const method = request.method ?? 'GET'
-    const headers = new Headers()
-    for (const [key, value] of Object.entries(request.headers)) {
-      if (value === undefined) continue
-      headers.set(key, Array.isArray(value) ? value.join(', ') : value)
-    }
-
-    const body =
-      method === 'GET' || method === 'HEAD' ? undefined : await readRequestBody(request)
-    const fetchRequest = new Request(url, {
-      method,
-      headers,
-      body,
-    })
-    const fetchResponse = await handler.fetch(fetchRequest)
-
-    response.statusCode = fetchResponse.status
-    fetchResponse.headers.forEach((value, key) => {
-      response.setHeader(key, value)
-    })
-    response.end(Buffer.from(await fetchResponse.arrayBuffer()))
-  } catch {
-    if (!response.headersSent) {
-      response.statusCode = 500
-      response.setHeader('Content-Type', 'application/json; charset=utf-8')
-    }
-    response.end(JSON.stringify({ error: 'relay-failed' }))
+  if (requestPathname(request) !== RELAY_PATH) {
+    writeJson(response, 404, { error: 'not-found' })
+    return
   }
-}
 
-async function readRequestBody(request: IncomingMessage): Promise<Buffer> {
-  const chunks: Buffer[] = []
-  for await (const chunk of request) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array))
-  }
-  return Buffer.concat(chunks)
-}
-
-async function handleRelayRequest(
-  request: Request,
-  store: RelayStore | null,
-): Promise<Response> {
   if (request.method === 'OPTIONS') {
-    return new Response(null, { status: 204, headers: corsHeaders() })
+    response.writeHead(204, corsHeaders())
+    response.end()
+    return
   }
 
-  if (request.method === 'GET') {
-    return jsonResponse(
-      { ok: store !== null, store: store?.kind ?? 'unavailable' },
-      store ? 200 : 503,
-    )
+  if (request.method !== 'GET') {
+    writeJson(response, 405, { error: 'method-not-allowed' })
+    return
   }
 
-  if (request.method !== 'POST') {
-    return jsonResponse({ error: 'method-not-allowed' }, 405)
-  }
-
-  if (!store) return jsonResponse({ error: 'relay-unavailable' }, 503)
-
-  let body: unknown
+  let healthy = false
   try {
-    const raw = await request.text()
-    if (raw.length > MAX_BODY_BYTES) return jsonResponse({ error: 'payload-too-large' }, 413)
-    body = JSON.parse(raw)
+    healthy = await broker.health()
   } catch {
-    return jsonResponse({ error: 'invalid-json' }, 400)
+    healthy = false
   }
 
-  if (!isRecord(body)) return jsonResponse({ error: 'invalid-request' }, 400)
+  writeJson(response, healthy ? 200 : 503, { ok: healthy, store: broker.kind })
+}
 
-  try {
-    const action = parseString(body.action, 32)
-    if (!action) return jsonResponse({ error: 'invalid-action' }, 400)
+function writeJson(response: ServerResponse, status: number, body: unknown): void {
+  const headers = corsHeaders()
+  headers['Content-Type'] = 'application/json; charset=utf-8'
+  response.writeHead(status, headers)
+  response.end(JSON.stringify(body))
+}
 
-    if (action === 'poll') {
-      const result = await store.poll({
-        room: parseRoom(body.room),
-        client: parseId(body.client, 'client'),
-        displayName: parseDisplayName(body.displayName),
-      })
-      return jsonResponse(result)
-    }
-
-    if (action === 'send') {
-      const payload = parsePayload(body.payload)
-      await store.send({
-        room: parseRoom(body.room),
-        client: parseId(body.client, 'client'),
-        payload,
-      })
-      return new Response(null, { status: 204, headers: corsHeaders() })
-    }
-
-    if (action === 'activate') {
-      await store.activate({
-        room: parseRoom(body.room),
-        client: parseId(body.client, 'client'),
-      })
-      return new Response(null, { status: 204, headers: corsHeaders() })
-    }
-
-    if (action === 'leave') {
-      await store.leave({
-        room: parseRoom(body.room),
-        client: parseId(body.client, 'client'),
-      })
-      return new Response(null, { status: 204, headers: corsHeaders() })
-    }
-
-    return jsonResponse({ error: 'invalid-action' }, 400)
-  } catch (error) {
-    if (error instanceof RelayHttpError) {
-      return jsonResponse({ error: error.message }, error.status)
-    }
-    return jsonResponse({ error: 'relay-failed' }, 500)
+export function corsHeaders(): Record<string, string> {
+  return {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Allow-Headers': 'content-type',
+    'Access-Control-Max-Age': '86400',
+    'Cache-Control': 'no-store',
   }
 }
 
-function roomKey(room: string, suffix: string): string {
-  return `nihil:relay:room:${room}:${suffix}`
+function requestPathname(request: IncomingMessage): string {
+  return new URL(request.url ?? '/', 'http://localhost').pathname
 }
 
-function inboxKey(room: string, client: string): string {
-  return roomKey(room, `inbox:${client}`)
-}
-
-function encodeClientRecord(displayName: string, lastSeen: number): string {
-  return JSON.stringify({ displayName, lastSeen })
-}
-
-function parseClientMap(value: unknown): Map<string, RelayClientRecord> {
-  const clients = new Map<string, RelayClientRecord>()
-  if (Array.isArray(value)) {
-    for (let index = 0; index + 1 < value.length; index += 2) {
-      const id = typeof value[index] === 'string' ? value[index] : ''
-      const record = parseClientRecord(value[index + 1])
-      if (id && record) clients.set(id, record)
-    }
-  } else if (isRecord(value)) {
-    for (const [id, raw] of Object.entries(value)) {
-      const record = parseClientRecord(raw)
-      if (record) clients.set(id, record)
-    }
+function connectRedisClient(client: Redis): Promise<void> {
+  if (client.status === 'ready') return Promise.resolve()
+  if (client.status === 'connecting' || client.status === 'connect') {
+    return new Promise<void>((resolve, reject) => {
+      const onReady = () => {
+        cleanup()
+        resolve()
+      }
+      const onError = (error: Error) => {
+        cleanup()
+        reject(error)
+      }
+      const cleanup = () => {
+        client.off('ready', onReady)
+        client.off('error', onError)
+      }
+      client.once('ready', onReady)
+      client.once('error', onError)
+    })
   }
-  return clients
+  return client.connect().then(() => undefined)
+}
+
+function channelFor(room: string): string {
+  return `${CHANNEL_PREFIX}${room}`
+}
+
+function clientsKey(room: string): string {
+  return `nihil:relay:room:${room}:clients`
+}
+
+function encodeClientRecord(record: RelayClientRecord): string {
+  return JSON.stringify(record)
 }
 
 function parseClientRecord(value: unknown): RelayClientRecord | null {
-  if (typeof value === 'string') {
-    try {
-      return parseClientRecord(JSON.parse(value) as unknown)
-    } catch {
-      return null
-    }
-  }
-
-  if (!isRecord(value)) return null
-  if (typeof value.displayName !== 'string' || typeof value.lastSeen !== 'number') return null
-  if (!Number.isFinite(value.lastSeen)) return null
-  return { displayName: value.displayName, lastSeen: value.lastSeen }
-}
-
-function parseStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) return []
-  return value.filter((item): item is string => typeof item === 'string')
-}
-
-function parseNumber(value: unknown): number {
-  if (typeof value === 'number') return value
-  if (typeof value === 'string') return Number(value)
-  return 0
-}
-
-function parseString(value: unknown, maxLength: number): string | null {
   if (typeof value !== 'string') return null
-  const trimmed = value.trim()
-  if (!trimmed || trimmed.length > maxLength) return null
-  return trimmed
-}
 
-function parseRoom(value: unknown): string {
-  if (typeof value !== 'string' || !ROOM_ID_PATTERN.test(value)) {
-    throw new RelayHttpError(400, 'invalid-room')
+  try {
+    const parsed: unknown = JSON.parse(value)
+    if (!isRecord(parsed)) return null
+    if (typeof parsed.clientId !== 'string' || !ID_PATTERN.test(parsed.clientId)) return null
+    if (typeof parsed.displayName !== 'string' || !parsed.displayName.trim()) return null
+    if (parsed.displayName.length > MAX_DISPLAY_NAME_LENGTH) return null
+    if (typeof parsed.lastSeen !== 'number' || !Number.isFinite(parsed.lastSeen)) return null
+
+    return {
+      clientId: parsed.clientId,
+      displayName: parsed.displayName,
+      lastSeen: parsed.lastSeen,
+    }
+  } catch {
+    return null
   }
-  return value
 }
 
-function parseId(value: unknown, field: string): string {
-  if (typeof value !== 'string' || !ID_PATTERN.test(value)) {
-    throw new RelayHttpError(400, `invalid-${field}`)
+function parseRelayEvent(value: string): RelayEvent | null {
+  try {
+    const parsed: unknown = JSON.parse(value)
+    if (!isRecord(parsed) || typeof parsed.type !== 'string') return null
+
+    if (parsed.type === 'presence') {
+      if (!Array.isArray(parsed.participants)) return null
+      const participants: RelayParticipant[] = []
+      for (const participant of parsed.participants) {
+        if (!isRecord(participant)) return null
+        if (typeof participant.id !== 'string' || typeof participant.displayName !== 'string') {
+          return null
+        }
+        participants.push({ id: participant.id, displayName: participant.displayName })
+      }
+      return { type: 'presence', participants }
+    }
+
+    if (parsed.type === 'message') {
+      if (typeof parsed.from !== 'string' || typeof parsed.payload !== 'string') return null
+      return { type: 'message', from: parsed.from, payload: parsed.payload }
+    }
+
+    return null
+  } catch {
+    return null
   }
-  return value
 }
 
-function parseDisplayName(value: unknown): string {
-  const name = parseString(value, MAX_DISPLAY_NAME_LENGTH)
-  if (!name) throw new RelayHttpError(400, 'invalid-display-name')
-  return name
-}
+function parseClientFrame(data: RawData): ClientFrame | null {
+  try {
+    const parsed: unknown = JSON.parse(rawDataToText(data))
+    if (!isRecord(parsed) || typeof parsed.type !== 'string') return null
 
-function parsePayload(value: unknown): string {
-  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_PAYLOAD_LENGTH) {
-    throw new RelayHttpError(400, 'invalid-payload')
+    if (parsed.type === 'join') {
+      if (
+        typeof parsed.room !== 'string' ||
+        typeof parsed.client !== 'string' ||
+        typeof parsed.displayName !== 'string'
+      ) {
+        return null
+      }
+      return {
+        type: 'join',
+        room: parsed.room,
+        client: parsed.client,
+        displayName: parsed.displayName,
+      }
+    }
+
+    if (parsed.type === 'message') {
+      if (typeof parsed.payload !== 'string') return null
+      return { type: 'message', payload: parsed.payload }
+    }
+
+    if (parsed.type === 'heartbeat') return { type: 'heartbeat' }
+    if (parsed.type === 'leave') return { type: 'leave' }
+    return null
+  } catch {
+    return null
   }
+}
+
+function rawDataToText(data: RawData): string {
+  if (Array.isArray(data)) return Buffer.concat(data).toString('utf8')
+  if (data instanceof ArrayBuffer) return Buffer.from(data).toString('utf8')
+  return data.toString('utf8')
+}
+
+function validateRoom(value: string): string | null {
+  return ROOM_ID_PATTERN.test(value) ? value : null
+}
+
+function validateId(value: string): string | null {
+  return ID_PATTERN.test(value) ? value : null
+}
+
+function validateDisplayName(value: string): string | null {
+  const displayName = value.trim()
+  if (!displayName || displayName.length > MAX_DISPLAY_NAME_LENGTH) return null
+  return displayName
+}
+
+function validatePayload(value: string): string | null {
+  if (!value || value.length > MAX_PAYLOAD_LENGTH) return null
   return value
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function corsHeaders(): Headers {
-  return new Headers({
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'content-type',
-    'Access-Control-Max-Age': '86400',
-    'Cache-Control': 'no-store',
-  })
-}
-
-function jsonResponse(body: unknown, status = 200): Response {
-  const headers = corsHeaders()
-  headers.set('Content-Type', 'application/json; charset=utf-8')
-  return new Response(JSON.stringify(body), { status, headers })
 }

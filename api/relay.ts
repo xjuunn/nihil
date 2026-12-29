@@ -1,9 +1,1 @@
-import { createRelayHandler } from '../apps/web/server/relay.js'
-
-const handler = createRelayHandler()
-
-export default {
-  fetch(request: Request): Promise<Response> {
-    return handler.fetch(request)
-  },
-}
+export { default, GET, OPTIONS, POST } from '../apps/web/server/relay-entry.js'

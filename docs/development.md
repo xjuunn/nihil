@@ -82,7 +82,7 @@ npm install
 - 成员与状态：`Participant` 与 `ChatTransportHandlers.onParticipantsChange` / 可选 `onTyping` / `onReadReceipt`。
 - 错误：domain 的 `ChatErrorCode`；UI 文案只在 `packages/ui/src/chat/errorMessage.ts` 映射。
 - 加密：domain 的 `MessageCipher` 端口；`WebCryptoMessageCipher` 已实现 AES-GCM + HKDF-SHA256，由 `apps/*` 组合根同时注入 P2P 与中继传输。
-- P2P/中继降级：`FallbackChatTransport` 组合 `TrysteroChatTransport` 与 `RelayChatTransport`；`/api/relay` 协议与存储适配在 `apps/web/server/relay.ts`。
+- P2P/中继降级：`FallbackChatTransport` 组合 `TrysteroChatTransport` 与 `RelayChatTransport`；`/api/relay` 的 WebSocket 运行时与 Redis/内存 broker 在 `apps/web/server/relay.ts`。
 - 保留策略：`RoomPolicy.retention`，由 `ChatSession.append()` 统一处理。
 - 通话、防截屏/录屏：后续新增独立端口，不要扩展 `ChatTransport`。
 
@@ -128,9 +128,9 @@ npm run build
 8. 打开房间后只有系统通知，没有中心指示灯、空状态或“说点什么吧”等文案。
 9. `prefers-reduced-motion` 下功能正常。
 10. 错误状态只显示一行小号错误文字，不出现卡片或边框。
-11. `GET http://localhost:3003/api/relay` 返回 `{"ok":true,"store":"memory"}`；`POST /api/relay` 的 `poll`、`activate`、`send`、`leave` 流程正常。P2P 正常连接时，Network 中不应持续出现 `/api/relay` 请求；只有 P2P 失败或 5000ms 宽限后仍无对端时才触发中继探测。
-12. 阻断外部 `wss://`（不要阻断 localhost）后，两个页面在数秒内自动切换到 `/api/relay`，仍显示加入/离开通知并可双向收发消息；抓包确认 `send` 请求体的 `payload` 是密文而不是聊天明文。
-13. 生产/预览环境配置 Upstash/Vercel KV 后，`GET /api/relay` 返回 `{"ok":true,"store":"redis"}`；未配置 KV 返回 503，P2P 仍可工作。模拟阻断公网信令时，Trystero 自身的 WebSocket 网络错误可忽略。
+11. `GET http://localhost:3003/api/relay` 返回 `{"ok":true,"store":"memory"}`；`POST /api/relay` 返回 426。P2P 正常连接时，Network 中不应出现 `/api/relay` 请求；只有 P2P 失败或 5000ms 宽限后仍无对端时才建立 `/api/relay` WebSocket。
+12. 阻断外部 `wss://`（不要阻断 localhost）后，两个页面在数秒内自动切换到 `/api/relay` WebSocket，仍显示加入/离开通知并可双向收发消息；抓包确认 WebSocket `message` 帧的 `payload` 是密文而不是聊天明文，且没有周期性 HTTP 轮询。
+13. 生产/预览环境配置 Upstash Redis（`REDIS_URL`）后，`GET /api/relay` 返回 `{"ok":true,"store":"redis"}`；未配置 Redis 返回 503，P2P 仍可工作。模拟阻断公网信令时，Trystero 自身的 WebSocket 网络错误可忽略。
 
 ## 10. 文档同步流程
 
@@ -138,7 +138,7 @@ npm run build
 
 - 改了目录、workspace、脚本、端口、依赖：更新 `docs/development.md`、`AGENTS.md`。
 - 改了分层、包职责、数据流、传输协议、隐私策略：更新 `docs/architecture.md`、`docs/development.md`、`AGENTS.md`。
-- 改了中继协议、降级策略、Vercel 配置或 KV 环境变量：更新本文档、`docs/architecture.md`、`AGENTS.md`。
+- 改了中继协议、降级策略、Vercel 配置或 Redis 环境变量：更新本文档、`docs/architecture.md`、`AGENTS.md`。
 - 改了布局、颜色、组件、动效、交互：更新 `docs/design.md`、`AGENTS.md`。
 - 新增文档：更新 `docs/README.md` 索引。
 
@@ -146,38 +146,33 @@ npm run build
 
 ## 11. Vercel 部署与 `/api/relay`
 
-Web 端部署到 Vercel 时，P2P 继续通过 Trystero 工作；P2P 不可用则自动切换到同域 `/api/relay`。
+Web 端部署到 Vercel 时，P2P 继续通过 Trystero 工作；P2P 不可用则自动切换到同域 `/api/relay` WebSocket。
 
 部署配置（已提交在根目录）：
 
-- 根 `vercel.json`：`buildCommand` 为 `npm run build`，`outputDirectory` 为 `dist`，`api/relay.ts` 为 Node.js Function，`maxDuration` 10s。Web 构建完成后会把 `apps/web/dist` 复制到仓库根目录 `dist`，以匹配 Vercel 的默认输出目录并兼容项目设置。
-- Function 入口：根目录 `api/relay.ts`（Vercel Root Directory 为仓库根目录）与 `apps/web/api/relay.ts`（Root Directory 为 `apps/web`），均复用 `apps/web/server/relay.ts` 的 Web Standard handler。`apps/web/vercel.json` 为 `apps/web` 根目录提供同样的构建输出与 Function 配置。
-- 本地开发/预览不需要 Vercel CLI：Vite 的 `nihil-relay` 插件会挂载 `/api/relay`，使用进程内存 store。
+- 根 `vercel.json`：`buildCommand` 为 `npm run build`，`outputDirectory` 为 `dist`，`api/relay.ts` 为 Node.js Function，`maxDuration` 300s（Hobby 上限；WebSocket 连接到期后客户端自动重连）。Web 构建完成后会把 `apps/web/dist` 复制到仓库根目录 `dist`，以匹配 Vercel 的默认输出目录并兼容项目设置。
+- Function 入口：根目录 `api/relay.ts`（Vercel Root Directory 为仓库根目录）与 `apps/web/api/relay.ts`（Root Directory 为 `apps/web`），均转发到 `apps/web/server/relay-entry.ts`；该入口用 `@vercel/functions` 的 `upgradeWebSocket` 升级连接，并复用 `apps/web/server/relay.ts` 的运行时。`apps/web/vercel.json` 为 `apps/web` 根目录提供同样的构建输出与 Function 配置。
+- 本地开发/预览不需要 Vercel CLI：Vite 的 `nihil-relay` 插件会挂载 `/api/relay` 的健康检查与 WebSocket Upgrade 处理，使用进程内存 broker。
 
-生产/预览环境配置 Upstash Redis 或 Vercel KV（二选一）：
+生产/预览环境配置 Upstash Redis：
 
 ```bash
-# Upstash Redis REST
-UPSTASH_REDIS_REST_URL=...
-UPSTASH_REDIS_REST_TOKEN=...
-
-# 或 Vercel KV REST
-KV_REST_API_URL=...
-KV_REST_API_TOKEN=...
+REDIS_URL=rediss://...
 ```
 
+- Vercel Marketplace 安装 **Upstash for Redis** 后会自动注入 `REDIS_URL`（同时提供 `KV_REST_API_*` 等变量）；WebSocket 中继使用 `REDIS_URL` 做成员状态与跨实例 Pub/Sub。
 - Vercel 项目根目录可以设为仓库根目录或 `apps/web`：前者使用根 `vercel.json` 与 `api/relay.ts`，后者使用 `apps/web/vercel.json` 与 `apps/web/api/relay.ts`；两种方式都会输出 `dist` 并提供同域 `/api/relay`。
-- 在 Vercel 项目的 Environment Variables 中为 Production 与 Preview 配置上述变量；修改后重新部署。
-- 生产/预览环境未配置 KV 时，`/api/relay` 返回 503；P2P 仍可工作，但无法降级。
+- 在 Vercel 项目的 Environment Variables 中为 Production 与 Preview 配置 `REDIS_URL`；修改后重新部署。
+- 生产/预览环境未配置 `REDIS_URL` 时，`/api/relay` 返回 503；P2P 仍可工作，但无法降级。
 - 健康检查：`GET https://<domain>/api/relay`，正常返回 `{"ok":true,"store":"redis"}`。
-- 客户端 API：`POST /api/relay`，`action` 为 `poll` / `send` / `activate` / `leave`；`GET` 为健康检查；允许跨域读取（CORS `*`），供后续移动端/桌面端调用。
-- 中继只保存哈希后的房间 ID、随机客户端 ID、4 位显示名、时间戳与密文；不保存明文消息、原始房间 ID、密钥或聊天历史。Upstash 数据带 TTL，TTL 到期或成员离开后清理。
-- `/api/relay` 是公开 HTTP 端点，没有账号体系；Vercel 与 Upstash 可见客户端 IP 与请求元数据。不要对外宣称“完全匿名”或“任何网络环境都能连接”。
-- 生产环境必须使用 HTTPS（Web Crypto 与 WebRTC 需要安全上下文）。
+- 客户端协议：WebSocket 连接 `wss://<domain>/api/relay`，发送 `join` / `message` / `heartbeat` / `leave` 帧，接收 `presence` / `message` / `error` 帧；`POST /api/relay` 返回 426；`GET` 为健康检查；支持 CORS `*`。
+- 中继只临时保存哈希后的房间 ID、随机客户端 ID、4 位显示名、时间戳与在线状态；密文仅通过 Redis Pub/Sub 实时转发，不保存聊天历史。客户端使用 `sessionStorage` 中同一会话的客户端 ID 与显示名，刷新后同一客户端 ID 直接覆盖旧记录，避免中继残留重复成员。
+- `/api/relay` 是公开 WebSocket 端点，没有账号体系；Vercel 与 Upstash 可见客户端 IP 与请求元数据。不要对外宣称“完全匿名”或“任何网络环境都能连接”。
+- 生产环境必须使用 HTTPS（Web Crypto、WebRTC 与 WSS 需要安全上下文）。
 
 本地降级验证：
 
 1. 启动 `npm run dev`，打开两个浏览器上下文并进入同一 `?room=` 链接。
-2. 仅阻断外部 `wss://` 信令连接（保留 localhost 的 HTTP/WS）；等待中继模式切换。
-3. 确认双方出现加入/离开系统通知、可以双向发送消息；Network 中 `/api/relay` 的 `send` 请求体 `payload` 已是密文。
+2. 仅阻断外部 `wss://` 信令连接（保留 localhost 的 HTTP/WS）；等待中继切换。
+3. 确认双方出现加入/离开系统通知、可以双向发送消息；Network 中 `/api/relay` 是 WebSocket，`message` 帧的 `payload` 已是密文，且没有周期性 HTTP 请求。
 4. 确认 `GET /api/relay` 健康检查正常，页面刷新后消息清空、显示名不变，且浏览器存储仅新增会话身份键。

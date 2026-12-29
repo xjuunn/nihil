@@ -18,7 +18,7 @@
 - 当前只实现 Web 端，默认端口 `3003`。
 - 桌面端、手机端只预留目录，后续复用 `packages/*`。
 - 核心功能封装在 `packages/*`，`apps/*` 只负责平台启动与依赖装配。
-- 聊天传输默认使用 Trystero（WebRTC 点对点，Nostr 公共中继完成信令交换）；P2P 不可用时自动降级到 Web 端 `/api/relay` 密文中继（Vercel Function + Upstash/Vercel KV 临时存储），中继不读取消息内容。
+- 聊天传输默认使用 Trystero（WebRTC 点对点，Nostr 公共中继完成信令交换）；P2P 不可用时自动降级到 Web 端 `/api/relay` 密文中继（Vercel Function WebSocket + Upstash Redis 临时存储），中继不读取消息内容。
 - 界面是全局深色、单页、一体化、极简风格，没有浅色主题。
 
 ## 3. 常用命令
@@ -60,7 +60,8 @@ npm run typecheck -w @nihil/ui
 ├── apps/
 │   ├── web/
 │   │   ├── api/relay.ts     # Vercel Root Directory 为 apps/web 时的 Function 入口
-│   │   ├── server/relay.ts  # /api/relay 的 Web Standard handler 与存储适配
+│   │   ├── server/relay.ts  # /api/relay 的 WebSocket 运行时与 Redis/内存 broker
+│   │   ├── server/relay-entry.ts # Vercel WebSocket Upgrade 与健康检查入口
 │   │   └── src/             # 组合根 + Vite 入口
 │   ├── desktop/             # 桌面端占位（后续 Tauri / Electron）
 │   └── mobile/              # 手机端占位（后续 Capacitor / 原生 WebView）
@@ -96,7 +97,7 @@ npm run typecheck -w @nihil/ui
 - `@nihil/application` 只依赖 `@nihil/domain`，不依赖 Vue、Trystero、浏览器 UI 或具体存储。
 - `@nihil/infrastructure` 实现 `@nihil/domain` 定义的端口，可以依赖 Trystero 和浏览器能力。
 - `@nihil/ui` 只依赖 `@nihil/application`、`@nihil/domain`、Vue、anime.js；禁止直接 import `@nihil/infrastructure`。
-- `apps/web` 是组合根：负责解析 URL 房间 ID、加载会话级显示名与客户端 ID，注入 `WebCryptoMessageCipher`、`TrysteroChatTransport`、`RelayChatTransport` 与 `FallbackChatTransport` 创建 `ChatSession`，并把会话传给 `ChatPage`。`/api/relay` 的服务端协议与存储适配在 `apps/web/server/relay.ts`；根目录 `api/relay.ts` 与 `apps/web/api/relay.ts` 只做 Vercel Function 入口，分别兼容仓库根目录和 `apps/web` 作为 Vercel Root Directory。
+- `apps/web` 是组合根：负责解析 URL 房间 ID、加载会话级显示名与客户端 ID，注入 `WebCryptoMessageCipher`、`TrysteroChatTransport`、`RelayChatTransport` 与 `FallbackChatTransport` 创建 `ChatSession`，并把会话传给 `ChatPage`。`/api/relay` 的 WebSocket 运行时与存储适配在 `apps/web/server/relay.ts`；`apps/web/server/relay-entry.ts` 提供 Vercel WebSocket Upgrade 与健康检查入口，根目录 `api/relay.ts` 与 `apps/web/api/relay.ts` 只做入口转发，分别兼容仓库根目录和 `apps/web` 作为 Vercel Root Directory。
 - 业务逻辑不要写进 `apps/*` 或 Vue 组件；组件只负责展示和交互，用例放在 `@nihil/application`，领域规则放在 `@nihil/domain`。
 - Trystero 只允许出现在 `packages/infrastructure/src/chat/TrysteroChatTransport.ts`，不要在其他包中直接使用。
 - 新增平台能力时，先在 domain/application 定义端口，再在 infrastructure 或对应 app 中实现，最后由 app 组合根注入。
@@ -107,8 +108,8 @@ npm run typecheck -w @nihil/ui
 
 - **房间策略**：房间类型（`private` / `group`）、人数上限、密码、消息保留策略统一放在 `@nihil/domain` 的 `Room.ts` / `RoomPolicy` 中。不要在 UI 或传输层硬编码“私聊 2 人”等规则。
 - **消息模型**：消息类型（文本/图片/视频/语音/文件/表情/系统）、附件元数据、引用、过期时间、发送状态统一放在 `ChatMessage.ts`。新增类型必须同步扩展 `parseChatPayload` 校验，不能直接透传未校验的远端数据。
-- **参与者**：成员列表、显示名、在线状态、输入状态、已读位置统一使用 `Participant`；成员变化通过 `onParticipantsChange` 传递完整列表，不要只维护人数。默认显示名由会话级随机客户端 ID 通过 `createDefaultDisplayName` 生成 4 位字符，并保存在 `sessionStorage` 的会话身份键中，刷新页面保持不变；P2P 通过 presence 动作、中继通过 poll 载荷同步显示名，缺失时才用 `createDefaultDisplayName(id)` 兜底。后续改名覆盖 `Participant.displayName` 即可。
-- **系统通知**：加入/离开房间通知使用 `kind: 'system'`、`author: 'system'`，由 `ChatSession` 本地生成并写入消息列表，不通过传输端口发送；文案在应用层组装（当前为“你加入了房间”“XXXX 加入了房间”“XXXX 离开了房间”），UI 只负责水平居中渲染。通知按显示名去重，离开通知延迟 `3000ms` 确认，避免刷新时同一名字被重复宣布加入/离开。
+- **参与者**：成员列表、显示名、在线状态、输入状态、已读位置统一使用 `Participant`；成员变化通过 `onParticipantsChange` 传递完整列表，不要只维护人数。默认显示名由会话级随机客户端 ID 通过 `createDefaultDisplayName` 生成 4 位字符，并保存在 `sessionStorage` 的会话身份键中，刷新页面保持不变；P2P 通过 presence 动作、中继通过 WebSocket join 帧同步显示名，缺失时才用 `createDefaultDisplayName(id)` 兜底。后续改名覆盖 `Participant.displayName` 即可。
+- **系统通知**：加入/离开房间通知使用 `kind: 'system'`、`author: 'system'`，由 `ChatSession` 本地生成并写入消息列表，不通过传输端口发送；文案在应用层组装（当前为“你加入了房间”“XXXX 加入了房间”“XXXX 离开了房间”），UI 只负责水平居中渲染。通知按显示名去重，离开通知延迟 `8000ms` 确认，避免刷新时同一名字被重复宣布加入/离开。
 - **错误语义**：domain 只定义 `ChatErrorCode`，基础设施和应用层只传递错误码；中文文案只在 `packages/ui/src/chat/errorMessage.ts` 中映射，不要在基础设施或应用层返回 UI 文案。`relay-failed` 同时覆盖信令中继和备用中继失败；Fallback 在备用通道可用时吞掉可降级的 P2P 错误。
 - **消息加密**：应用层只处理明文 `ChatPayload`；发送前加密、接收后解密由 `MessageCipher` 端口负责，当前由 `WebCryptoMessageCipher` 实现 AES-GCM（HKDF-SHA256 从 `roomId` 与可选 `password` 派生密钥），并注入 P2P 与中继传输。中继服务端只接触密文字符串，不要在组件中直接做加解密。
 - **消息保留**：只保留最近 N 条、阅后即焚等规则通过 `RoomPolicy.retention` 配置，由 `ChatSession` 统一处理；默认不限制，不能影响当前行为。
@@ -142,7 +143,7 @@ npm run typecheck -w @nihil/ui
 - 不保存聊天记录：消息只存在内存中，刷新即清空，不向新加入者重放历史。
 - 不使用账号、Cookie、localStorage、IndexedDB、埋点或第三方统计。仅允许在 `sessionStorage` 中保存一个会话级身份键（随机客户端 ID 与 4 位显示名），用于刷新后保持同一名字并避免中继出现重复成员；关闭标签页即清除，不得写入房间 ID、密码、消息、密钥或聊天记录。
 - Trystero 必须保持 `identity: 'none'`，避免生成或持久化身份标识；会话级显示名通过独立的 presence 动作交换，不改变 Trystero 身份策略。
-- 中继例外：`/api/relay` 仅作为 P2P 失败时的备用通道，使用 Upstash/Vercel KV 临时保存成员与密文收件箱；不得保存明文消息、原始房间 ID、密钥或聊天历史，不得引入账号、聊天数据库或消息队列。
+- 中继例外：`/api/relay` 仅作为 P2P 失败时的备用通道，使用 Vercel Function WebSocket + Upstash Redis 临时保存成员状态并转发密文；不得保存明文消息、原始房间 ID、密钥或聊天历史，不得引入账号、聊天数据库或消息队列。
 - 不在日志、错误信息或 UI 中输出消息内容、密钥或可识别用户的敏感信息。
 - 房间 ID 必须使用安全随机数生成；当前为 12 字节 Base64URL（16 个字符），通过 URL 查询参数 `room` 传递。
 - 不要使用可预测的房间 ID，不要把房间 ID 改成短数字或自增 ID。
@@ -150,7 +151,7 @@ npm run typecheck -w @nihil/ui
 - 无密码时，消息保密性依赖房间链接（房间 ID）不泄露；知道完整链接的人可以解密。不要绕过 `WebCryptoMessageCipher` 或在中继服务端解密。
 - 房间密码通过 `ChatRoom.password` 传递，后续由应用入口的密码门控流程设置；不要把密码写入 URL、日志或本地存储。
 - 当前未配置 TURN；`/api/relay` 只是备用通道，仍依赖部署可用性，不要对外宣称“任何网络环境都能连接”或“完全匿名”。Vercel 与 Upstash 可见客户端 IP 和请求元数据。
-- Vercel 生产/预览环境必须配置 Upstash/Vercel KV；未配置时 `/api/relay` 返回 503，P2P 仍可工作。
+- Vercel 生产/预览环境必须配置 Upstash Redis（`REDIS_URL`）；未配置时 `/api/relay` 返回 503，P2P 仍可工作。
 - Web 端无法可靠防止系统截屏/录屏；不要对外宣称 Web 端具备防截屏能力。
 - 线上部署必须使用 HTTPS（Web Crypto 与 WebRTC 需要安全上下文）。
 - 隐私策略或通信方式变化时，必须同步更新本节、`docs/architecture.md` 与 `docs/development.md`；`README.md` 保持 3 行不变。
@@ -182,7 +183,7 @@ npm run build
 - 两个页面使用同一 URL 可以建立连接，双方显示“XXXX 加入了房间”系统通知，并能双向收发消息。
 - 对方离开后显示“XXXX 离开了房间”系统通知（受连接检测延迟影响可能需数秒）。
 - 刷新后消息清空，显示名保持不变；连续刷新不会产生重复的随机名字加入/离开通知。`sessionStorage` 仅新增会话身份键（随机客户端 ID 与显示名），`localStorage`、`IndexedDB`、Cookie 无新增数据。
-- `GET /api/relay` 健康检查正常；P2P 正常时不应周期性请求 `/api/relay`；阻断 `wss://` 或 P2P 超时后，两个页面自动切换到 `/api/relay`，仍能显示加入/离开通知并双向收发消息；`send` 请求体只含密文。
+- `GET /api/relay` 健康检查正常；P2P 正常时不应请求 `/api/relay`；阻断 `wss://` 或 P2P 超时后，两个页面自动切换到 `/api/relay` WebSocket，仍能显示加入/离开通知并双向收发消息；WebSocket `message` 帧只含密文。
 - 控制台没有应用错误（模拟阻断公网信令时，Trystero 自身的网络错误可忽略）。
 - 移动端 390px、320px 宽度无横向滚动。
 - 界面保持全局深色、无卡片、无多余元素/线条/提示；除加入/离开房间的系统通知外，没有中心指示灯或提示文本。

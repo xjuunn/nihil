@@ -32,7 +32,7 @@ export interface ChatSessionOptions {
 
 type ChatStateListener = (state: ChatState) => void
 
-const DEFAULT_LEAVE_GRACE_MS = 3_000
+const DEFAULT_LEAVE_GRACE_MS = 8_000
 
 const FATAL_ERROR_CODES: ReadonlySet<ChatErrorCode> = new Set([
   'decrypt-failed',

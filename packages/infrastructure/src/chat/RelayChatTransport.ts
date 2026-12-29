@@ -12,19 +12,16 @@ import {
 import { deriveRelayRoomId } from '../relay/RelayRoom'
 
 const DEFAULT_ENDPOINT = '/api/relay'
-const DEFAULT_STANDBY_POLL_MS = 4_000
-const DEFAULT_ACTIVE_POLL_MS = 1_000
-const POLL_FAILURE_LIMIT = 3
-
-export type RelayMode = 'p2p' | 'relay'
+const DEFAULT_RECONNECT_MS = 1_000
+const MAX_RECONNECT_MS = 10_000
+const HEARTBEAT_MS = 15_000
+const JOIN_TIMEOUT_MS = 10_000
+const RECONNECT_FAILURE_LIMIT = 3
 
 export interface RelayChatTransportOptions {
   readonly createId?: () => string
   readonly displayName?: string
   readonly endpoint?: string
-  readonly standbyPollMs?: number
-  readonly activePollMs?: number
-  readonly fetch?: typeof fetch
 }
 
 interface RelayParticipantPayload {
@@ -32,33 +29,39 @@ interface RelayParticipantPayload {
   readonly displayName: string
 }
 
-interface RelayPollResponse {
-  readonly mode: RelayMode
-  readonly participants: readonly RelayParticipantPayload[]
-  readonly messages: readonly string[]
-}
+type RelayServerFrame =
+  | { readonly type: 'presence'; readonly participants: readonly RelayParticipantPayload[] }
+  | { readonly type: 'message'; readonly payload: string }
+  | { readonly type: 'error'; readonly code: string }
+
+type RelayClientFrame =
+  | {
+      readonly type: 'join'
+      readonly room: string
+      readonly client: string
+      readonly displayName: string
+    }
+  | { readonly type: 'message'; readonly payload: string }
+  | { readonly type: 'heartbeat' }
+  | { readonly type: 'leave' }
 
 export class RelayChatTransport implements ChatTransport {
   private readonly createId: () => string
   private readonly configuredDisplayName?: string
   private readonly endpoint: string
-  private readonly standbyPollMs: number
-  private readonly activePollMs: number
-  private readonly fetcher: typeof fetch
-  private readonly modeListeners = new Set<(mode: RelayMode) => void>()
 
   private handlers: ChatTransportHandlers | null = null
   private cipherContext: CipherContext | null = null
   private relayRoomId: string | null = null
   private clientId: string | null = null
   private displayName: string | null = null
-  private mode: RelayMode = 'p2p'
   private participants: Participant[] = []
-  private pollTimer: ReturnType<typeof setTimeout> | null = null
-  private pollAbort: AbortController | null = null
-  private pollGeneration = 0
-  private pollFailures = 0
-  private polling = false
+  private socket: WebSocket | null = null
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null
+  private reconnectDelay = DEFAULT_RECONNECT_MS
+  private reconnectFailures = 0
+  private generation = 0
   private closed = false
 
   constructor(
@@ -68,9 +71,6 @@ export class RelayChatTransport implements ChatTransport {
     this.createId = options.createId ?? (() => crypto.randomUUID())
     this.configuredDisplayName = options.displayName?.trim() || undefined
     this.endpoint = options.endpoint ?? DEFAULT_ENDPOINT
-    this.standbyPollMs = options.standbyPollMs ?? DEFAULT_STANDBY_POLL_MS
-    this.activePollMs = options.activePollMs ?? DEFAULT_ACTIVE_POLL_MS
-    this.fetcher = options.fetch ?? ((input, init) => fetch(input, init))
   }
 
   async join(room: ChatRoom, handlers: ChatTransportHandlers): Promise<void> {
@@ -79,206 +79,218 @@ export class RelayChatTransport implements ChatTransport {
     this.closed = false
     this.handlers = handlers
     this.cipherContext = { roomId: room.id, password: room.password }
-    this.mode = 'p2p'
-    this.pollFailures = 0
     this.participants = []
+    this.reconnectDelay = DEFAULT_RECONNECT_MS
+    this.reconnectFailures = 0
 
     const clientId = this.createId()
     this.clientId = clientId
     this.displayName = this.configuredDisplayName ?? createDefaultDisplayName(clientId)
     this.relayRoomId = await deriveRelayRoomId(room.id)
-    const generation = ++this.pollGeneration
+    const generation = ++this.generation
 
-    try {
-      const response = await this.fetchPoll(generation)
-      if (this.closed || generation !== this.pollGeneration) return
-      this.applyPoll(response)
-      this.pollFailures = 0
-    } catch {
-      if (this.closed || generation !== this.pollGeneration) return
-      this.pollFailures = 1
-    }
-    this.schedulePoll()
+    await this.connect(generation)
   }
 
   async send(payload: ChatPayload): Promise<void> {
-    if (!this.relayRoomId || !this.clientId || !this.cipherContext) {
-      throw new Error('relay not joined')
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+      throw new Error('relay not connected')
     }
 
-    const wire = await this.cipher.encrypt(payload, this.cipherContext)
-    const response = await this.post({
-      action: 'send',
-      room: this.relayRoomId,
-      client: this.clientId,
-      payload: wire,
-    })
-
-    if (!response.ok) throw new Error('relay send failed')
-  }
-
-  async activate(): Promise<void> {
-    if (!this.relayRoomId || !this.clientId) throw new Error('relay not joined')
-
-    const response = await this.post({
-      action: 'activate',
-      room: this.relayRoomId,
-      client: this.clientId,
-    })
-    if (!response.ok) throw new Error('relay activate failed')
-
-    this.setMode('relay')
-    this.reschedulePoll()
+    const wire = await this.cipher.encrypt(payload, this.cipherContext!)
+    this.sendFrame({ type: 'message', payload: wire })
   }
 
   async leave(): Promise<void> {
-    const relayRoomId = this.relayRoomId
-    const clientId = this.clientId
-
     this.closed = true
-    this.pollGeneration += 1
-    if (this.pollTimer) {
-      clearTimeout(this.pollTimer)
-      this.pollTimer = null
+    this.generation += 1
+    this.clearReconnectTimer()
+    this.stopHeartbeat()
+
+    const socket = this.socket
+    this.socket = null
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      try {
+        socket.send(JSON.stringify({ type: 'leave' } satisfies RelayClientFrame))
+      } catch {
+        // Best-effort cleanup.
+      }
     }
-    this.pollAbort?.abort()
-    this.pollAbort = null
+    socket?.close()
 
     this.handlers = null
     this.cipherContext = null
     this.relayRoomId = null
     this.clientId = null
     this.displayName = null
-    this.mode = 'p2p'
     this.participants = []
-    this.pollFailures = 0
-
-    if (!relayRoomId || !clientId) return
-
-    try {
-      await this.post(
-        { action: 'leave', room: relayRoomId, client: clientId },
-        undefined,
-        true,
-      )
-    } catch {
-      // Best-effort cleanup; presence also expires on the server.
-    }
-  }
-
-  getMode(): RelayMode {
-    return this.mode
+    this.reconnectDelay = DEFAULT_RECONNECT_MS
+    this.reconnectFailures = 0
   }
 
   getParticipants(): readonly Participant[] {
     return this.participants
   }
 
-  onModeChange(listener: (mode: RelayMode) => void): () => void {
-    this.modeListeners.add(listener)
-    return () => {
-      this.modeListeners.delete(listener)
-    }
+  private connect(generation: number): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const socket = new WebSocket(this.socketUrl())
+      this.socket = socket
+      let settled = false
+      let established = false
+
+      const resolveOnce = () => {
+        if (settled) return
+        settled = true
+        established = true
+        clearTimeout(joinTimeout)
+        resolve()
+      }
+
+      const rejectOnce = (error: Error) => {
+        if (settled) return
+        settled = true
+        clearTimeout(joinTimeout)
+        reject(error)
+      }
+
+      const joinTimeout = setTimeout(() => {
+        if (settled) return
+        rejectOnce(new Error('relay join timed out'))
+        socket.close()
+      }, JOIN_TIMEOUT_MS)
+
+      socket.addEventListener('open', () => {
+        if (this.closed || generation !== this.generation) {
+          socket.close()
+          return
+        }
+
+        this.reconnectDelay = DEFAULT_RECONNECT_MS
+        this.startHeartbeat()
+        this.sendFrame({
+          type: 'join',
+          room: this.relayRoomId!,
+          client: this.clientId!,
+          displayName: this.displayName!,
+        })
+      })
+
+      socket.addEventListener('message', (event) => {
+        if (this.closed || generation !== this.generation) return
+        const frame = parseServerFrame(event.data)
+        if (!frame) return
+
+        if (frame.type === 'presence') {
+          this.applyPresence(frame.participants)
+          resolveOnce()
+          return
+        }
+
+        if (frame.type === 'message') {
+          void this.handleIncoming(frame.payload)
+          return
+        }
+
+        this.emitError({ code: 'relay-failed' })
+        if (!established) rejectOnce(new Error('relay server error'))
+      })
+
+      socket.addEventListener('close', () => {
+        if (this.socket !== socket) return
+        this.socket = null
+        this.stopHeartbeat()
+        if (this.closed || generation !== this.generation) return
+
+        if (!established) {
+          rejectOnce(new Error('relay connection closed'))
+          return
+        }
+        this.scheduleReconnect(generation)
+      })
+
+      socket.addEventListener('error', () => {
+        if (!established) rejectOnce(new Error('relay connection failed'))
+      })
+    })
   }
 
-  private schedulePoll(delay?: number): void {
-    if (this.closed || this.pollTimer) return
-    if (this.polling) return
+  private scheduleReconnect(generation: number): void {
+    if (this.closed || generation !== this.generation || this.reconnectTimer) return
 
-    const wait = delay ?? (this.mode === 'relay' ? this.activePollMs : this.standbyPollMs)
-    this.pollTimer = setTimeout(() => {
-      this.pollTimer = null
-      void this.poll()
-    }, wait)
+    const delay = this.reconnectDelay
+    this.reconnectDelay = Math.min(this.reconnectDelay * 2, MAX_RECONNECT_MS)
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
+      void this.reconnect(generation)
+    }, delay)
   }
 
-  private reschedulePoll(): void {
-    if (this.pollTimer) {
-      clearTimeout(this.pollTimer)
-      this.pollTimer = null
-    }
-    if (!this.polling) this.schedulePoll(0)
-  }
+  private async reconnect(generation: number): Promise<void> {
+    if (this.closed || generation !== this.generation) return
 
-  private async poll(): Promise<void> {
-    if (this.closed || this.polling) return
-
-    this.polling = true
-    const generation = this.pollGeneration
     try {
-      const response = await this.fetchPoll(generation)
-      if (this.closed || generation !== this.pollGeneration) return
-
-      this.pollFailures = 0
-      this.applyPoll(response)
+      await this.connect(generation)
+      this.reconnectFailures = 0
     } catch {
-      if (this.closed || generation !== this.pollGeneration) return
-
-      this.pollFailures += 1
-      if (this.pollFailures >= POLL_FAILURE_LIMIT) {
+      this.reconnectFailures += 1
+      if (this.reconnectFailures >= RECONNECT_FAILURE_LIMIT) {
         this.emitError({ code: 'relay-failed' })
       }
-    } finally {
-      this.polling = false
-      if (!this.closed && generation === this.pollGeneration) this.schedulePoll()
+      this.scheduleReconnect(generation)
     }
   }
 
-  private async fetchPoll(generation: number): Promise<RelayPollResponse> {
-    if (!this.relayRoomId || !this.clientId || !this.displayName) {
-      throw new Error('relay not joined')
-    }
-
-    const abort = new AbortController()
-    this.pollAbort = abort
-    try {
-      const response = await this.post(
-        {
-          action: 'poll',
-          room: this.relayRoomId,
-          client: this.clientId,
-          displayName: this.displayName,
-        },
-        abort.signal,
-      )
-      if (!response.ok) throw new Error('relay poll failed')
-      if (generation !== this.pollGeneration) throw new Error('stale relay poll')
-
-      return parsePollResponse(await response.json())
-    } finally {
-      if (this.pollAbort === abort) this.pollAbort = null
-    }
+  private startHeartbeat(): void {
+    this.stopHeartbeat()
+    this.heartbeatTimer = setInterval(() => {
+      if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return
+      this.sendFrame({ type: 'heartbeat' })
+    }, HEARTBEAT_MS)
   }
 
-  private applyPoll(response: RelayPollResponse): void {
+  private stopHeartbeat(): void {
+    if (!this.heartbeatTimer) return
+    clearInterval(this.heartbeatTimer)
+    this.heartbeatTimer = null
+  }
+
+  private clearReconnectTimer(): void {
+    if (!this.reconnectTimer) return
+    clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = null
+  }
+
+  private sendFrame(frame: RelayClientFrame): void {
+    this.socket?.send(JSON.stringify(frame))
+  }
+
+  private socketUrl(): string {
+    const url = new URL(this.endpoint, window.location.href)
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+    return url.toString()
+  }
+
+  private applyPresence(participants: readonly RelayParticipantPayload[]): void {
     if (this.closed || !this.handlers) return
 
     const clientId = this.clientId
-    const participants: Participant[] = response.participants.map((participant) => ({
+    const next: Participant[] = participants.map((participant) => ({
       id: participant.id,
       displayName: participant.displayName || createDefaultDisplayName(participant.id),
       isSelf: participant.id === clientId,
     }))
 
-    if (clientId && !participants.some((participant) => participant.isSelf)) {
-      participants.push({
+    if (clientId && !next.some((participant) => participant.isSelf)) {
+      next.push({
         id: clientId,
         displayName: this.displayName ?? createDefaultDisplayName(clientId),
         isSelf: true,
       })
     }
 
-    this.participants = participants
-    const previousMode = this.mode
-    this.mode = response.mode
-    if (previousMode !== this.mode) {
-      for (const listener of this.modeListeners) listener(this.mode)
-    }
-
-    this.handlers.onParticipantsChange(participants)
-    for (const wire of response.messages) {
-      void this.handleIncoming(wire)
-    }
+    this.participants = next
+    this.handlers.onParticipantsChange(next)
   }
 
   private async handleIncoming(wire: string): Promise<void> {
@@ -298,53 +310,42 @@ export class RelayChatTransport implements ChatTransport {
     if (this.closed) return
     this.handlers?.onError(error)
   }
-
-  private setMode(mode: RelayMode): void {
-    if (this.mode === mode) return
-    this.mode = mode
-    for (const listener of this.modeListeners) listener(mode)
-  }
-
-  private post(
-    body: Record<string, unknown>,
-    signal?: AbortSignal,
-    keepalive = false,
-  ): Promise<Response> {
-    return this.fetcher(this.endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal,
-      keepalive,
-    })
-  }
 }
 
-function parsePollResponse(value: unknown): RelayPollResponse {
-  if (!isRecord(value)) throw new Error('invalid relay response')
-  if (value.mode !== 'p2p' && value.mode !== 'relay') {
-    throw new Error('invalid relay mode')
-  }
-  if (!Array.isArray(value.participants) || !Array.isArray(value.messages)) {
-    throw new Error('invalid relay payload')
-  }
+function parseServerFrame(data: unknown): RelayServerFrame | null {
+  if (typeof data !== 'string') return null
 
-  const participants: RelayParticipantPayload[] = []
-  for (const participant of value.participants) {
-    if (!isRecord(participant)) throw new Error('invalid relay participant')
-    if (typeof participant.id !== 'string' || typeof participant.displayName !== 'string') {
-      throw new Error('invalid relay participant')
+  try {
+    const value: unknown = JSON.parse(data)
+    if (!isRecord(value) || typeof value.type !== 'string') return null
+
+    if (value.type === 'presence') {
+      if (!Array.isArray(value.participants)) return null
+      const participants: RelayParticipantPayload[] = []
+      for (const participant of value.participants) {
+        if (!isRecord(participant)) return null
+        if (typeof participant.id !== 'string' || typeof participant.displayName !== 'string') {
+          return null
+        }
+        participants.push({ id: participant.id, displayName: participant.displayName })
+      }
+      return { type: 'presence', participants }
     }
-    participants.push({ id: participant.id, displayName: participant.displayName })
-  }
 
-  const messages: string[] = []
-  for (const message of value.messages) {
-    if (typeof message !== 'string') throw new Error('invalid relay message')
-    messages.push(message)
-  }
+    if (value.type === 'message') {
+      if (typeof value.payload !== 'string') return null
+      return { type: 'message', payload: value.payload }
+    }
 
-  return { mode: value.mode, participants, messages }
+    if (value.type === 'error') {
+      if (typeof value.code !== 'string') return null
+      return { type: 'error', code: value.code }
+    }
+
+    return null
+  } catch {
+    return null
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
