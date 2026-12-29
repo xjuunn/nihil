@@ -180,7 +180,7 @@ export class ChatSession {
     },
     onControl: (message) => {
       if (this.disposed) return
-      this.handleSettingsUpdate(message)
+      this.handleControlMessage(message)
     },
     onParticipantsChange: (participants) => {
       if (this.disposed) return
@@ -219,11 +219,56 @@ export class ChatSession {
     },
   }
 
-  private handleSettingsUpdate(message: ChatControlMessage): void {
+  private handleControlMessage(message: ChatControlMessage): void {
     const parsed = parseChatControlMessage(message)
-    if (!parsed || parsed.type !== 'room-settings') return
-    if (!this.shouldAdoptSettings(parsed.version, parsed.updatedBy)) return
-    this.applySettings(parsed.settings, parsed.version, parsed.updatedBy)
+    if (!parsed) return
+
+    if (parsed.type === 'room-settings') {
+      if (!this.shouldAdoptSettings(parsed.version, parsed.updatedBy)) return
+      this.applySettings(parsed.settings, parsed.version, parsed.updatedBy)
+      return
+    }
+
+    if (parsed.type === 'read-receipt') {
+      this.applyReadReceipt(parsed.readerId, parsed.messageId)
+    }
+  }
+
+  private applyReadReceipt(readerId: string, messageId: string): void {
+    const selfId = this.selfParticipantId()
+    if (selfId !== undefined && readerId === selfId) return
+
+    const now = this.now()
+    const burnAfterReadMs = this.state.settings.burnAfterReadMs
+    const targetIndex = this.state.messages.findIndex((message) => message.id === messageId)
+    let messagesChanged = false
+    const messages = this.state.messages.map((message, index) => {
+      if (targetIndex < 0 || index > targetIndex) return message
+      if (message.author !== 'self' || message.kind === 'system') return message
+      if (message.status === 'read') return message
+
+      messagesChanged = true
+      const updated: ChatMessage = { ...message, status: 'read' }
+      return burnAfterReadMs !== undefined
+        ? { ...updated, expiresAt: now + burnAfterReadMs }
+        : updated
+    })
+
+    let participantsChanged = false
+    const participants = this.state.participants.map((participant) => {
+      if (participant.id !== readerId) return participant
+      if (participant.lastReadMessageId === messageId) return participant
+
+      participantsChanged = true
+      return { ...participant, lastReadMessageId: messageId }
+    })
+
+    if (!messagesChanged && !participantsChanged) return
+    this.update({
+      ...(messagesChanged ? { messages } : {}),
+      ...(participantsChanged ? { participants } : {}),
+    })
+    if (messagesChanged) this.syncExpiryTimers(messages, now, false)
   }
 
   private shouldAdoptSettings(version: number, updatedBy?: string): boolean {
@@ -345,6 +390,19 @@ export class ChatSession {
 
     this.update({ messages })
     this.syncExpiryTimers(messages, now, false)
+    if (message.author === 'peer' && message.kind !== 'system') {
+      void this.sendReadReceipt(message.id)
+    }
+  }
+
+  private async sendReadReceipt(messageId: string): Promise<void> {
+    if (this.disposed) return
+    const sendControl = this.transport.sendControl
+    const readerId = this.selfParticipantId()
+    if (!sendControl || !readerId) return
+
+    const message: ChatControlMessage = { type: 'read-receipt', readerId, messageId }
+    await sendControl.call(this.transport, message).catch(() => undefined)
   }
 
   private reconcileMessages(now: number, settings: RoomSettings): ChatMessage[] {
@@ -364,6 +422,9 @@ export class ChatSession {
 
     const burnAfterReadMs = settings.burnAfterReadMs
     if (burnAfterReadMs !== undefined) {
+      if (!isMessageReadForBurn(message)) {
+        return message.expiresAt === undefined ? message : { ...message, expiresAt: undefined }
+      }
       return { ...message, expiresAt: now + burnAfterReadMs }
     }
 
@@ -450,6 +511,7 @@ export class ChatSession {
     let changed = false
     const messages = this.state.messages.map((message) => {
       if (message.id !== id) return message
+      if (message.status === 'read') return message
       changed = true
       return { ...message, status }
     })
@@ -480,4 +542,8 @@ export class ChatSession {
 
 function settingsEqual(a: RoomSettings, b: RoomSettings): boolean {
   return a.burnAfterReadMs === b.burnAfterReadMs && a.maxMessages === b.maxMessages
+}
+
+function isMessageReadForBurn(message: ChatMessage): boolean {
+  return message.author === 'peer' || message.status === 'read'
 }

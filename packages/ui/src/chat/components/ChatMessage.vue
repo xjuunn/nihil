@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { animate } from 'animejs'
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import type { ChatMessage as ChatMessageModel } from '@nihil/domain'
 
 const props = defineProps<{ message: ChatMessageModel }>()
@@ -8,6 +8,12 @@ const props = defineProps<{ message: ChatMessageModel }>()
 const root = ref<HTMLElement | null>(null)
 const isSelf = props.message.author === 'self'
 const isSystem = props.message.kind === 'system' || props.message.author === 'system'
+const receipt = computed<'sent' | 'read' | null>(() => {
+  if (!isSelf || isSystem) return null
+  if (props.message.status === 'read') return 'read'
+  if (props.message.status === 'sent' || props.message.status === 'delivered') return 'sent'
+  return null
+})
 
 onMounted(() => {
   const element = root.value
@@ -40,12 +46,30 @@ onMounted(() => {
     >
       {{ message.text }}
     </p>
-    <p
+    <div
       v-else
-      class="max-w-[85%] whitespace-pre-wrap break-words text-[15px] leading-relaxed sm:max-w-[78%]"
+      class="flex max-w-[85%] items-end gap-1 text-[15px] leading-relaxed sm:max-w-[78%]"
       :class="isSelf ? 'text-ink' : 'text-ink/60'"
     >
-      {{ message.text }}
-    </p>
+      <p class="min-w-0 whitespace-pre-wrap break-words">
+        {{ message.text }}
+      </p>
+      <svg
+        v-if="receipt"
+        class="mb-[5px] h-3.5 w-[18px] shrink-0 text-muted"
+        viewBox="0 0 18 14"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.5"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        role="img"
+        :aria-label="receipt === 'read' ? '已读' : '已发送'"
+      >
+        <path v-if="receipt === 'read'" d="M1 7.5 4.5 11 11 3.5" />
+        <path v-if="receipt === 'read'" d="M6.5 7.5 10 11 16.5 3.5" />
+        <path v-else d="M4 7.5 7.5 11 14 3.5" />
+      </svg>
+    </div>
   </li>
 </template>

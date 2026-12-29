@@ -75,7 +75,7 @@ npm install
 
 ## 7. 未来功能扩展约定
 
-后续功能（私聊/群聊、人数限制、房间密码、媒体消息、引用、撤回、输入/已读状态、通话、防截屏等）必须先按 `docs/architecture.md` 的扩展点落位，不要直接在 UI 中堆逻辑：
+后续功能（私聊/群聊、人数限制、房间密码、媒体消息、引用、撤回、输入状态、通话、防截屏等）必须先按 `docs/architecture.md` 的扩展点落位，不要直接在 UI 中堆逻辑：
 
 - 房间规则：`packages/domain/src/chat/Room.ts` 的 `RoomPolicy` / `ChatRoom`；动态房间设置使用 `RoomSettings.ts` 的 `RoomSettings`，控制消息使用 `RoomControl.ts` 的 `ChatControlMessage`，不要另起一套同步协议。
 - 消息类型与附件：`packages/domain/src/chat/ChatMessage.ts` 的 `MessageKind` / `MessageAttachment` / `parseChatPayload`。
@@ -83,10 +83,10 @@ npm install
 - 错误：domain 的 `ChatErrorCode`；UI 文案只在 `packages/ui/src/chat/errorMessage.ts` 映射。
 - 加密：domain 的 `MessageCipher` 端口；`WebCryptoMessageCipher` 已实现 AES-GCM + HKDF-SHA256（普通消息 AAD 为 `roomId`，控制消息 AAD 为 `${roomId}\0control`），由 `apps/*` 组合根同时注入 P2P 与中继传输。
 - P2P/中继降级：`FallbackChatTransport` 组合 `TrysteroChatTransport` 与 `RelayChatTransport`；`/api/relay` 的 WebSocket 运行时与 Redis/内存 broker 在 `apps/web/server/relay.ts`。
-- 保留策略与房间设置：`RoomSettings`（阅后即焚 5/10 秒、消息数量 5/10 条）通过 `ChatTransport.sendControl` / `onControl` 同步，由 `ChatSession.updateSettings()` / `onControl` 按 `version` + `updatedBy` 收敛；`ChatSession.append()` 与设置更新统一处理消息过期定时器与 `maxMessages` 裁剪；`RoomPolicy.retention` 保留为静态兼容策略。
+- 保留策略与房间设置：`RoomSettings`（阅后即焚 5/10 秒、消息数量 5/10 条）与 `read-receipt` 已读回执通过 `ChatTransport.sendControl` / `onControl` 的加密控制通道传输；设置由 `ChatSession.updateSettings()` / `onControl` 按 `version` + `updatedBy` 收敛；`ChatSession.append()` 与设置更新统一处理消息过期定时器与 `maxMessages` 裁剪；阅后即焚仅在已读后计时（对方消息显示即已读，己方消息收到回执后已读），未读己方消息不设置 `expiresAt`；发送方消息以单/双对钩展示发送/已读状态；`RoomPolicy.retention` 保留为静态兼容策略。
 - 通话、防截屏/录屏：后续新增独立端口，不要扩展 `ChatTransport`。
 
-当前已实现文本消息、系统通知、房间设置同步（阅后即焚与消息数量）、应用层端到端加密、P2P/中继自动降级；其他字段是扩展点，不代表功能已经完成。实现任何一项功能时，同步更新 `docs/architecture.md`、`docs/design.md`、`AGENTS.md` 与用户向说明（如涉及）。
+当前已实现文本消息、发送/已读回执（单/双对钩）、系统通知、房间设置同步（阅后即焚与消息数量）、应用层端到端加密、P2P/中继自动降级；其他字段是扩展点，不代表功能已经完成。实现任何一项功能时，同步更新 `docs/architecture.md`、`docs/design.md`、`AGENTS.md` 与用户向说明（如涉及）。
 
 ## 8. 新增 workspace 的步骤
 
@@ -129,13 +129,14 @@ npm run build
 9. 右上角菜单按钮可见；点击后菜单包含“分享”“状态”和“设置”，分享复制当前 URL，状态打开状态面板；状态面板在小屏为底部抽屉、大屏为居中弹窗，显示连接方式、连接状态、在线成员、显示名、房间 ID 与中继地址；Escape/遮罩/关闭按钮可关闭。
 10. 设置面板在小屏为底部抽屉、大屏为居中弹窗；包含“阅后即焚”（关闭/阅读后 5 秒/阅读后 10 秒）与“消息数量”（不限制/最后 5 条/最后 10 条）两组单选，选中态清晰，无边框/阴影/分隔线/额外提示文案；`role="dialog"`、`role="radiogroup"`、`role="radio"`、`aria-checked` 语义正确；Escape/遮罩/关闭按钮可关闭且焦点回到菜单按钮。
 11. 两个页面使用同一 URL 连接后，任一页面切换阅后即焚或消息数量，另一页面立即同步选中态与行为；新成员在设置生效后加入，也自动同步当前设置；版本冲突按 `version` + `updatedBy` 收敛。
-12. 开启阅后即焚（5 秒或 10 秒）后发送消息，双方本端消息在计时到期后自动消失，系统通知不消失；关闭后已有消息不再计时消失；设置变化时已有非系统消息立即按新配置重排计时。
-13. 设置“最后 5 条”或“最后 10 条”后，已有消息立即裁剪，新消息仅保留最近 N 条；切换回“不限制”后新消息不再裁剪。
-14. `prefers-reduced-motion` 下功能正常。
-15. 错误状态只显示一行小号错误文字，不出现卡片或边框。
-16. `GET http://localhost:3003/api/relay` 返回 `{"ok":true,"store":"memory"}`；`POST /api/relay` 返回 426。P2P 正常连接时，Network 中不应出现 `/api/relay` 请求；只有 P2P 失败或 5000ms 宽限后仍无对端时才建立 `/api/relay` WebSocket。
-17. 阻断外部 `wss://`（不要阻断 localhost）后，两个页面在数秒内自动切换到 `/api/relay` WebSocket，仍显示加入/离开通知并可双向收发消息；抓包确认 WebSocket `message` 帧的 `payload` 是密文而不是聊天明文，且没有周期性 HTTP 轮询；房间设置控制消息以 `c.` 前缀密文负载传输。
-18. 生产/预览环境配置 Upstash Redis（`REDIS_URL`）后，`GET /api/relay` 返回 `{"ok":true,"store":"redis"}`；未配置 Redis 返回 503，P2P 仍可工作。模拟阻断公网信令时，Trystero 自身的 WebSocket 网络错误可忽略。
+12. 发送方消息状态对钩：A 发送文本消息成功后，消息后立即显示低对比单对钩（`aria-label="已发送"`）；B 打开并显示该消息后，A 的消息变为双对钩（`aria-label="已读"`）；系统通知与对方消息不显示对钩；`sending` / `failed` 不显示对钩。
+13. 阅后即焚从已读后计时：开启阅后即焚（5 秒或 10 秒）后，若暂停或断开 B 的页面脚本/网络，A 发送消息等待超过焚毁时长仍保持单对钩且不消失；恢复 B 收到消息后，A 变为双对钩，随后双方各自从已读时刻起计时并在到期后自动消失；系统通知不消失；关闭后已有消息不再计时消失；设置变化时已读/对方消息立即按新配置重排计时，未读己方消息不启动计时。
+14. 设置“最后 5 条”或“最后 10 条”后，已有消息立即裁剪，新消息仅保留最近 N 条；切换回“不限制”后新消息不再裁剪。
+15. `prefers-reduced-motion` 下功能正常。
+16. 错误状态只显示一行小号错误文字，不出现卡片或边框。
+17. `GET http://localhost:3003/api/relay` 返回 `{"ok":true,"store":"memory"}`；`POST /api/relay` 返回 426。P2P 正常连接时，Network 中不应出现 `/api/relay` 请求；只有 P2P 失败或 5000ms 宽限后仍无对端时才建立 `/api/relay` WebSocket。
+18. 阻断外部 `wss://`（不要阻断 localhost）后，两个页面在数秒内自动切换到 `/api/relay` WebSocket，仍显示加入/离开通知并可双向收发消息；抓包确认 WebSocket `message` 帧的 `payload` 是密文而不是聊天明文，且没有周期性 HTTP 轮询；房间设置与已读回执控制消息均以 `c.` 前缀密文负载传输。
+19. 生产/预览环境配置 Upstash Redis（`REDIS_URL`）后，`GET /api/relay` 返回 `{"ok":true,"store":"redis"}`；未配置 Redis 返回 503，P2P 仍可工作。模拟阻断公网信令时，Trystero 自身的 WebSocket 网络错误可忽略。
 
 ## 10. 文档同步流程
 
