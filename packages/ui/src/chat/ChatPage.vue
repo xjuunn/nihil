@@ -6,6 +6,7 @@ import ChatComposer from './components/ChatComposer.vue'
 import ChatMenu from './components/ChatMenu.vue'
 import ChatMessage from './components/ChatMessage.vue'
 import { useChat } from './composables/useChat'
+import { useContentProtection } from './composables/useContentProtection'
 import { useReadReceipts } from './composables/useReadReceipts'
 import { useVisualViewport } from './composables/useVisualViewport'
 import { formatChatError } from './errorMessage'
@@ -19,6 +20,7 @@ const shell = ref<HTMLElement | null>(null)
 const scroller = ref<HTMLElement | null>(null)
 
 useReadReceipts(scroller, () => state.value.messages, markMessagesRead)
+useContentProtection()
 
 const canSend = computed(() => state.value.status === 'connected')
 const errorMessage = computed(() =>

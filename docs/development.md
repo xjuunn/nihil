@@ -139,6 +139,7 @@ npm run build
 19. `GET http://localhost:3003/api/relay` 返回 `{"ok":true,"store":"memory"}`；`POST /api/relay` 返回 426。P2P 正常连接时，Network 中不应出现 `/api/relay` 请求；只有 P2P 失败或 5000ms 宽限后仍无对端时才建立 `/api/relay` WebSocket。
 20. 阻断外部 `wss://`（不要阻断 localhost）后，两个页面在数秒内自动切换到 `/api/relay` WebSocket，仍显示加入/离开通知并可双向收发消息；抓包确认 WebSocket `message` 帧的 `payload` 是密文而不是聊天明文，且没有周期性 HTTP 轮询；房间设置与已读回执控制消息均以 `c.` 前缀密文负载传输。
 21. 生产/预览环境配置 Upstash Redis（`REDIS_URL`）后，`GET /api/relay` 返回 `{"ok":true,"store":"redis"}`；未配置 Redis 返回 503，P2P 仍可工作。模拟阻断公网信令时，Trystero 自身的 WebSocket 网络错误可忽略。
+22. 内容保护：消息文本与图片无法被鼠标拖选、双击或触摸长按选中；右键不弹出上下文菜单；Ctrl/Cmd+A/C/X 无效；将文本、图片、文件或链接拖入页面不会插入输入框、打开文件或跳转；输入框仍可正常输入、移动光标、粘贴与发送；右上角菜单“分享”仍可复制当前 URL。
 
 ## 10. 文档同步流程
 
