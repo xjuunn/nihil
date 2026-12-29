@@ -1,0 +1,19 @@
+{
+  "name": "nihil",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @nihil/web",
+    "build": "npm run typecheck && npm run build -w @nihil/web",
+    "preview": "npm run preview -w @nihil/web",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  },
+  "devDependencies": {
+    "typescript": "~6.0.3",
+    "vue-tsc": "^3.4.5"
+  }
+}

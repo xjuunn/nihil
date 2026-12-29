@@ -1,0 +1,93 @@
+<script setup lang="ts">
+import { animate } from 'animejs'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import type { ChatSession } from '@nihil/application'
+import ChatComposer from './components/ChatComposer.vue'
+import ChatMessage from './components/ChatMessage.vue'
+import { useChat } from './composables/useChat'
+
+const props = defineProps<{ session: ChatSession }>()
+
+const { state, sendMessage } = useChat(props.session)
+
+const shell = ref<HTMLElement | null>(null)
+const scroller = ref<HTMLElement | null>(null)
+
+const canSend = computed(() => state.value.status === 'connected')
+
+function scrollToBottom(smooth = true) {
+  const element = scroller.value
+  if (!element) return
+
+  element.scrollTo({
+    top: element.scrollHeight,
+    behavior: smooth ? 'smooth' : 'auto',
+  })
+}
+
+async function handleSend(text: string): Promise<boolean> {
+  const sent = await sendMessage(text)
+  if (!sent) return false
+
+  await nextTick()
+  scrollToBottom()
+  return true
+}
+
+watch(
+  () => state.value.messages.length,
+  async () => {
+    await nextTick()
+    scrollToBottom()
+  },
+)
+
+onMounted(() => {
+  const element = shell.value
+  if (!element) return
+
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    element.style.opacity = '1'
+    return
+  }
+
+  animate(element, {
+    opacity: [0, 1],
+    translateY: [8, 0],
+    duration: 600,
+    ease: 'outExpo',
+  })
+})
+</script>
+
+<template>
+  <div ref="shell" class="flex h-dvh w-full justify-center overflow-hidden" style="opacity: 0">
+    <div class="flex h-full w-full max-w-2xl flex-col">
+      <main
+        ref="scroller"
+        class="scrollbar-none flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 pt-6 sm:px-7"
+        aria-label="聊天记录"
+      >
+        <ol
+          v-if="state.messages.length"
+          class="mt-auto flex flex-col gap-2.5 pb-2"
+          aria-live="polite"
+          aria-relevant="additions"
+          aria-label="消息列表"
+        >
+          <ChatMessage v-for="message in state.messages" :key="message.id" :message="message" />
+        </ol>
+      </main>
+
+      <p
+        v-if="state.status === 'error' && state.error"
+        class="px-5 pb-1 text-center text-xs text-red-300/70 sm:px-7"
+        role="alert"
+      >
+        {{ state.error }}
+      </p>
+
+      <ChatComposer :ready="canSend" :send="handleSend" />
+    </div>
+  </div>
+</template>
