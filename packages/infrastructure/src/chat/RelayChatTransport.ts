@@ -1,5 +1,6 @@
 import {
   createDefaultDisplayName,
+  type ChatControlMessage,
   type ChatError,
   type ChatPayload,
   type ChatRoom,
@@ -17,6 +18,7 @@ const MAX_RECONNECT_MS = 10_000
 const HEARTBEAT_MS = 15_000
 const JOIN_TIMEOUT_MS = 10_000
 const RECONNECT_FAILURE_LIMIT = 3
+const CONTROL_PREFIX = 'c.'
 
 export interface RelayChatTransportOptions {
   readonly createId?: () => string
@@ -99,6 +101,16 @@ export class RelayChatTransport implements ChatTransport {
 
     const wire = await this.cipher.encrypt(payload, this.cipherContext!)
     this.sendFrame({ type: 'message', payload: wire })
+  }
+
+  async sendControl(message: ChatControlMessage): Promise<void> {
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+      throw new Error('relay not connected')
+    }
+    if (!this.cipher.encryptControl) throw new Error('加密器不支持控制消息')
+
+    const wire = await this.cipher.encryptControl(message, this.cipherContext!)
+    this.sendFrame({ type: 'message', payload: `${CONTROL_PREFIX}${wire}` })
   }
 
   async leave(): Promise<void> {
@@ -299,6 +311,26 @@ export class RelayChatTransport implements ChatTransport {
 
   private async handleIncoming(wire: string): Promise<void> {
     if (this.closed || !this.handlers || !this.cipherContext) return
+
+    if (wire.startsWith(CONTROL_PREFIX)) {
+      if (!this.cipher.decryptControl) {
+        this.emitError({ code: 'decrypt-failed' })
+        return
+      }
+
+      try {
+        const message = await this.cipher.decryptControl(
+          wire.slice(CONTROL_PREFIX.length),
+          this.cipherContext,
+        )
+        if (this.closed || !this.handlers) return
+        if (message) this.handlers.onControl?.(message)
+        else this.handlers.onError({ code: 'decrypt-failed' })
+      } catch {
+        this.emitError({ code: 'decrypt-failed' })
+      }
+      return
+    }
 
     try {
       const payload = await this.cipher.decrypt(wire, this.cipherContext)

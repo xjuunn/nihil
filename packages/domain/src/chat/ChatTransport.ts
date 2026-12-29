@@ -1,6 +1,6 @@
 import type { ChatPayload } from './ChatMessage'
 import type { ChatRoom, Participant } from './Room'
-import type { ChatControlMessage } from './RoomLock'
+import type { ChatControlMessage } from './RoomControl'
 
 export type ConnectionStatus = 'connecting' | 'waiting' | 'connected' | 'error'
 

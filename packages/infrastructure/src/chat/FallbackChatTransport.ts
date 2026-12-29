@@ -1,5 +1,6 @@
 import type {
   ChatConnectionInfo,
+  ChatControlMessage,
   ChatErrorCode,
   ChatPayload,
   ChatRoom,
@@ -97,6 +98,24 @@ export class FallbackChatTransport implements ChatTransport {
     }
   }
 
+  async sendControl(message: ChatControlMessage): Promise<void> {
+    if (this.isUsingRelay()) {
+      await this.relay.sendControl(message)
+      return
+    }
+
+    try {
+      if (!this.primary.sendControl) throw new Error('primary transport does not support control')
+      await this.primary.sendControl(message)
+    } catch (error) {
+      if (!this.closed && (await this.fallbackToRelay(true))) {
+        await this.relay.sendControl(message)
+        return
+      }
+      throw error
+    }
+  }
+
   getConnectionInfo(): ChatConnectionInfo {
     if (this.active === 'relay') {
       return { mode: 'relay', relayUrl: this.relay.getEndpoint() }
@@ -123,6 +142,10 @@ export class FallbackChatTransport implements ChatTransport {
     onMessage: (payload) => {
       if (this.closed) return
       this.handlers?.onMessage(payload)
+    },
+    onControl: (message) => {
+      if (this.closed) return
+      this.handlers?.onControl?.(message)
     },
     onParticipantsChange: (participants) => {
       if (this.closed) return
@@ -155,6 +178,10 @@ export class FallbackChatTransport implements ChatTransport {
     onMessage: (payload) => {
       if (this.closed || this.active !== 'relay') return
       this.handlers?.onMessage(payload)
+    },
+    onControl: (message) => {
+      if (this.closed || this.active !== 'relay') return
+      this.handlers?.onControl?.(message)
     },
     onParticipantsChange: (participants) => {
       if (this.closed) return

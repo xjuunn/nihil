@@ -11,9 +11,9 @@
 - 使用 DDD 分层，保证领域逻辑与 Vue、Trystero、浏览器平台解耦。
 - 默认不依赖自建后端、账号体系或聊天记录持久化；当 WebRTC P2P 不可用时，自动降级到 Vercel Function + Upstash Redis 的 `/api/relay` WebSocket 密文中继。
 - 界面为全局深色、一体化、极简，不提供浅色主题。
-- 当前实现文本消息、本地系统通知（加入/离开房间）、应用层 AES-GCM 端到端加密与 P2P/中继自动降级；房间策略、消息模型、传输端口和加密端口已为后续功能预留扩展点。
+- 当前实现文本消息、本地系统通知（加入/离开房间）、房间级设置同步（阅后即焚 5/10 秒、只显示最后 5/10 条消息）、应用层 AES-GCM 端到端加密与 P2P/中继自动降级；房间策略、消息模型、传输端口和加密端口已为后续功能预留扩展点。
 
-未来目标包括：阅后即焚、只保留最近 N 条消息、私聊/群聊、房间人数限制、房间密码、图片/视频/语音/文件/表情、引用、撤回、输入状态、已读状态、语音/视频通话、防截屏/录屏等。这些能力不需要推翻现有架构，按本文档的扩展点逐步接入。
+未来目标包括：私聊/群聊、房间人数限制、房间密码、图片/视频/语音/文件/表情、引用、撤回、输入状态、已读状态、语音/视频通话、防截屏/录屏等。这些能力不需要推翻现有架构，按本文档的扩展点逐步接入。
 
 ## 2. Monorepo 布局
 
@@ -86,9 +86,12 @@
 | --- | --- |
 | `chat/ChatMessage.ts` | 消息实体、消息类型、附件/引用/状态/过期时间、发送载荷、输入清洗、接收校验 |
 | `chat/DisplayName.ts` | 默认显示名生成（由 id 生成 4 位字符）与显示名长度上限 |
-| `chat/Room.ts` | 房间类型、房间策略、参与者、消息保留策略、`ChatRoom` 与房间工厂 |
-| `chat/ChatTransport.ts` | 传输端口、连接状态、错误码、传输回调 |
-| `chat/MessageCipher.ts` | 消息加密/解密端口与上下文 |
+| `chat/Room.ts` | 房间类型、房间策略、参与者、静态消息保留策略、`ChatRoom` 与房间工厂 |
+| `chat/RoomSettings.ts` | 房间级动态设置（阅后即焚、消息数量）、选项常量、更新版本模型与接收校验 |
+| `chat/RoomControl.ts` | 控制消息联合类型（`room-lock` / `room-settings`）与接收校验 |
+| `chat/RoomLock.ts` | 房间锁模型、端口与校验（为后续房间密码预留） |
+| `chat/ChatTransport.ts` | 传输端口、连接状态、错误码、传输回调、控制消息收发 |
+| `chat/MessageCipher.ts` | 消息与控制消息加密/解密端口与上下文 |
 | `chat/RoomId.ts` | 房间 ID 生成与校验 |
 
 #### 消息模型
@@ -159,8 +162,38 @@ interface ChatRoom {
 - `createGroupRoom(id, policy?)`：`kind: 'group'`，可设置人数上限与保留策略。
 - `Participant.displayName` 默认由会话级随机客户端 ID 通过 `createDefaultDisplayName` 生成 4 位字符（字符集排除易混淆的 `I/O/0/1`）。组合根把随机客户端 ID 与显示名保存在 `sessionStorage` 的 `nihil:session-identity:v1`，同一标签页刷新复用同一名字；P2P 通过独立的 `presence` 动作交换显示名，中继通过 WebSocket `join` 帧携带显示名，缺失时才用 `createDefaultDisplayName(id)` 兜底。后续改名功能只需覆盖 `Participant.displayName` 并通过成员/消息载荷同步。
 - `RoomPolicy.maxParticipants` 目前只是策略建模；容量拒绝与第三人处理尚未启用，避免影响现有连接与刷新行为。后续在传输层映射到 Trystero 的 `maxUsers`，并配合 `room-full` 错误与成员事件处理。
-- `RoomPolicy.retention` 由应用层读取：`maxMessages` 限制内存中的最近消息数，`ttlMs` 为消息写入 `expiresAt` 并在追加时清理过期消息。默认不设置，当前行为保持不限制。
+- `RoomPolicy.retention` 作为静态兼容策略由应用层读取：`maxMessages` 限制内存中的最近消息数，`ttlMs` 为消息写入 `expiresAt` 并在追加时清理过期消息。当前房间默认不设置，由 `RoomSettings` 提供房间内同步的动态设置。
 - `ChatRoom.password` 当前没有 UI 输入入口；设置后会作为 Trystero 房间密码参与发现加密。后续由应用入口的密码门控流程创建带密码的 `ChatRoom`。
+
+#### 房间设置模型
+
+```ts
+const BURN_AFTER_READ_OPTIONS_MS = [5_000, 10_000] as const
+const MAX_MESSAGES_OPTIONS = [5, 10] as const
+
+type BurnAfterReadMs = 5_000 | 10_000
+type MaxMessages = 5 | 10
+
+interface RoomSettings {
+  burnAfterReadMs?: BurnAfterReadMs // 省略表示关闭
+  maxMessages?: MaxMessages        // 省略表示不限制
+}
+
+interface RoomSettingsUpdate {
+  settings: RoomSettings
+  version: number
+  updatedBy?: string
+}
+
+type ChatControlMessage =
+  | { type: 'room-lock'; lock: RoomLock }
+  | ({ type: 'room-settings' } & RoomSettingsUpdate)
+```
+
+- `parseRoomSettings` 只接受 5000/10000 毫秒与 5/10 条，省略或 `null` 表示关闭该配置；其他值一律拒绝。
+- `parseRoomSettingsUpdate` 校验设置、非负安全整数 `version` 与可选 `updatedBy`（去空白后 1–128 字符）；`parseChatControlMessage` 统一校验 `room-lock` 与 `room-settings` 两种控制消息。
+- 动态设置与 `RoomPolicy.retention` 的关系：`settings.maxMessages` 优先于 `retention.maxMessages`；`settings.burnAfterReadMs` 优先于 `retention.ttlMs`；系统通知不参与阅后即焚，关闭设置后不再为消息新增过期时间。
+- 设置仅在会话内存中存在，不写入 URL、`sessionStorage`、`localStorage`、IndexedDB 或 Cookie；刷新或重新加入后从默认设置开始，由房间内已有成员广播同步。
 
 #### 传输端口
 
@@ -169,6 +202,7 @@ interface ChatTransportHandlers {
   onMessage(payload: ChatPayload): void
   onParticipantsChange(participants: readonly Participant[]): void
   onError(error: ChatError): void
+  onControl?(message: ChatControlMessage): void
   onTyping?(participantId: string, typing: boolean): void
   onReadReceipt?(participantId: string, messageId: string): void
 }
@@ -177,12 +211,14 @@ interface ChatTransport {
   join(room: ChatRoom, handlers: ChatTransportHandlers): Promise<void>
   send(payload: ChatPayload): Promise<void>
   leave(): Promise<void>
+  sendControl?(message: ChatControlMessage): Promise<void>
   getConnectionInfo?(): ChatConnectionInfo
 }
 ```
 
 - 端口面向 `ChatRoom` 而不是裸 `roomId`，后续人数、密码、房间类型直接由房间对象携带。
 - 成员变化通过 `onParticipantsChange` 传递完整 `Participant[]`，不再只传人数；群聊成员列表、状态、输入状态、已读位置都可以扩展在 `Participant` 上。
+- `sendControl` / `onControl` 是可选的通用控制消息端口，用于房间设置等不进入消息流的状态同步；控制消息与普通消息一样必须先经过 `MessageCipher` 加密，接收端校验后再交给应用层。当前实现 `room-settings`，并为后续 `room-lock` 预留。
 - `getConnectionInfo()` 可选，用于向状态面板提供当前传输方式（P2P/中转）与中继地址；`FallbackChatTransport` 实现该方法。
 - `onTyping` 与 `onReadReceipt` 已作为可选回调预留，传输层目前不触发。
 - 错误使用 `ChatErrorCode`（如 `relay-failed`、`peer-connect-failed`、`room-full`、`decrypt-failed`、`password-required`、`send-failed` 等），不传递 UI 文案。
@@ -193,11 +229,13 @@ interface ChatTransport {
 interface MessageCipher {
   encrypt(payload: ChatPayload, context: CipherContext): Promise<string>
   decrypt(serialized: string, context: CipherContext): Promise<ChatPayload | null>
+  encryptControl?(message: ChatControlMessage, context: CipherContext): Promise<string>
+  decryptControl?(serialized: string, context: CipherContext): Promise<ChatControlMessage | null>
 }
 ```
 
 - `CipherContext` 包含 `roomId` 与可选 `password`，用于派生密钥。
-- `WebCryptoMessageCipher` 已实现具体算法：HKDF-SHA256 从 `${roomId}\0${password ?? ''}` 派生 AES-GCM 256 位密钥，每次加密使用随机 12 字节 IV，AAD 为 `roomId`；密文格式为 `<base64url(iv)>.<base64url(ciphertext)>`。
+- `WebCryptoMessageCipher` 已实现具体算法：HKDF-SHA256 从 `${roomId}\0${password ?? ''}` 派生 AES-GCM 256 位密钥，每次加密使用随机 12 字节 IV；普通消息 AAD 为 `roomId`，控制消息复用同一密钥但 AAD 为 `${roomId}\0control` 做域分离；密文格式为 `<base64url(iv)>.<base64url(ciphertext)>`。
 - 组合根同时向 `TrysteroChatTransport` 与 `RelayChatTransport` 注入同一个 cipher，P2P 与中继路径都先加密再发送，接收端解密后再校验 `ChatPayload`。
 - 无密码时密钥仅由房间 ID 派生，知道完整房间链接的人可以解密；不要把密码写入 URL、日志或本地存储。
 - 中继服务端只转发密文字符串。客户端用 `base64url(SHA-256('nihil/relay/room/v1\0' + roomId))` 派生中继房间 ID，服务端拿不到原始 `roomId`。
@@ -216,6 +254,7 @@ interface ChatState {
   readonly connection: ChatConnectionInfo
   readonly participants: readonly Participant[]
   readonly messages: readonly ChatMessage[]
+  readonly settings: RoomSettings
   readonly error: ChatError | null
 }
 ```
@@ -234,14 +273,17 @@ new ChatSession(transport, room, { createId?, now?, leaveGraceMs? })
   - 清洗文本，生成 `kind: 'text'` 的 `ChatPayload`，附带发送者 id（若已从参与者中获得自身 id）。
   - 先追加状态为 `sending` 的本地消息，再调用传输端口。
   - 发送成功后状态更新为 `sent`；失败时标记为 `failed`，错误码为 `send-failed`，并返回 `false`（输入框保留草稿）。
-- `disconnect()`：标记销毁、清除待确认的离开定时器、清空监听并离开房间。
+- `updateSettings(settings)`：用 `parseRoomSettings` 校验后立即应用到本端状态，版本号按 Lamport 风格自增（本地当前版本 + 1），`updatedBy` 取自身参与者 id；随后尽力通过 `transport.sendControl` 广播 `room-settings` 控制消息。发送失败不回滚本地设置，后续参与者变化时会再次广播。相同设置不重复递增版本或广播。
+- `disconnect()`：标记销毁、清除待确认的离开定时器与所有消息过期定时器、清空监听并离开房间。
 - 处理传输回调：
   - `onMessage`：校验载荷、按 `id` 去重、追加 `author: 'peer'` 的消息。
+  - `onControl`：校验控制消息；收到 `room-settings` 时按 `version` 与 `updatedBy` 决定是否采纳：版本更高者覆盖，同版本按 `updatedBy` 字典序较大者胜出，旧版本忽略。采纳后立即更新 `settings` 并对已有消息重新应用计时/裁剪。
+  - `onParticipantsChange`：更新参与者列表；加入成功后除同步成员通知外，若当前设置版本大于 0 且存在其他成员，则广播当前 `room-settings`，使后加入成员与断线重连成员获得最新设置；版本为 0 时不主动广播。
   - `onParticipantsChange`：更新参与者列表；存在非自身成员时为 `connected`，否则回到 `waiting`（若当前为 `error` 则保持 `error`）。同步 `transport.getConnectionInfo()` 到 `connection`（P2P/中转与中继地址）。加入成功后按显示名做差异比较：新名字追加“XXXX 加入了房间”；已宣布名字消失后进入 `8000ms` 离开确认，期间同名成员重新出现则取消离开通知，超时才追加“XXXX 离开了房间”。名字取 `Participant.displayName`，缺失时用 `createDefaultDisplayName(id)` 兜底。
   - 系统通知只保存在本地内存消息列表，不通过传输端口发送；双方各自根据成员变化生成通知。
   - `onError`：无对端时记录错误；有对端时忽略非致命错误，`decrypt-failed`、`encryption-failed`、`room-full`、`password-required`、`invalid-room` 仍会进入错误状态。
   - `onTyping` / `onReadReceipt`：更新对应参与者的 `typing` / `lastReadMessageId`，供后续 UI 使用。
-- 消息保留：`append()` 读取 `room.policy.retention`，支持 `maxMessages` 与 `ttlMs`；默认不限制，不改变当前行为。
+- 消息保留与过期：`append()` 读取 `settings` 与 `room.policy.retention`；`maxMessages` 在追加及设置变化时裁剪消息列表；`burnAfterReadMs` 在消息于本端显示时写入 `expiresAt` 并启动定时器，到期从本端 `messages` 移除；系统通知不参与阅后即焚。设置变化时立即对已有非系统消息重新应用计时/裁剪；关闭阅后即焚时取消全部定时器并清理相关 `expiresAt`。静态 `retention.ttlMs` 仍作为兼容 TTL 生效。
 - 提供 `getState()` 与 `subscribe(listener)`，供表现层以不可变状态快照方式订阅。
 - 消息 ID 默认 `crypto.randomUUID()`，时间默认 `Date.now()`，可通过 `ChatSessionOptions` 注入，便于测试。
 
@@ -270,13 +312,16 @@ Trystero 接入细节：
 - 消息动作：`room.makeAction<ChatPayload | string>('message')`。
   - 生产组合根始终注入 cipher，发送前加密为字符串，接收端解密后再交给 `ChatSession`。
   - 未注入 cipher 时保留直接发送 `ChatPayload` 的兼容路径，仅用于测试或降级排查。
+- 控制消息动作：`room.makeAction<ChatControlMessage | string>('control')`。
+  - 注入 cipher 时，`sendControl` 先用 `encryptControl` 加密为字符串，接收端用 `decryptControl` 解密并校验 `ChatControlMessage`；解密失败上报 `decrypt-failed`。
+  - 未注入 cipher 时直接发送/校验 `ChatControlMessage`，仅用于测试或降级排查。
 - 显示名动作：`room.makeAction<{ displayName: string }>('presence')`，加入后广播、对端加入时定向发送，接收端校验长度后写入成员列表；显示名未到达前该成员暂不进入 `Participant[]`，`2000ms` 后仍未收到则回退到 `createDefaultDisplayName(userId)`。
 - 房间配置：`join(room, handlers)` 接收完整 `ChatRoom`；`room.password` 会传给 Trystero 的 `password`。`policy.maxParticipants` 暂未映射到 `maxUsers`。
 - 参与者：通过 `room.getSelf()` 获取自身 userId，通过 `room.getUsers()` 获取去重后的其他成员；`onPeerJoin` / `onPeerLeave` 时重新同步 `Participant[]`。自身显示名来自组合根注入的会话身份，其他成员显示名来自 `presence` 动作。
 - 生命周期：
   1. `join()` 开始时先 `leave()` 清理旧会话。
   2. `joinRoom(config, room.id)`。
-  3. 创建消息动作与 presence 动作，并订阅 `onMessage`、`onPeerJoin`、`onPeerLeave`、`onError`。
+  3. 创建消息动作、控制消息动作与 presence 动作，并订阅 `onMessage`、`onControl`、`onPeerJoin`、`onPeerLeave`、`onError`。
   4. 等待 `room.ready` 并获取自身 id；失败时清理订阅并 `room.leave()`。
   5. 广播自身显示名；`leave()` 时取消订阅、清除显示名定时器并调用 `room.leave()`。
 - 错误映射：将 Trystero 的 `RoomError.code` 映射为 `ChatError`，不生成中文 UI 文案。
@@ -286,13 +331,14 @@ Trystero 接入细节：
 - `FallbackChatTransport` 组合 `TrysteroChatTransport`（主）与 `RelayChatTransport`（备）。默认只加入 P2P，不请求 `/api/relay`；P2P 加入成功且已有对端时保持纯 P2P。
 - P2P 加入失败、报错或 `5000ms` 宽限期后仍无 P2P 对端时，才懒加载 `RelayChatTransport.join()`，建立同域 `/api/relay` WebSocket 长连接。P2P 对端在宽限期内出现则取消中继探测。
 - 中继 WebSocket 建立后直接推送 presence 与密文消息，不再循环 HTTP 请求；空闲时仅每 `15s` 发送一个轻量 heartbeat 维持在线状态。连接断开后指数退避重连，连续失败才上报 `relay-failed`。
+- `FallbackChatTransport` 转发 `sendControl` / `onControl`：P2P 活跃时走主传输，切换中继后走 `RelayChatTransport`；控制消息发送失败时与普通消息一样尝试降级到中继。
 - 切换到中继后，`ChatSession` 改用中继成员列表，同时离开主传输以释放信令连接。
 - 可降级错误（`relay-failed`、`peer-connect-failed`、`identity-failed` 等）在备用通道可用时被吞掉；切换失败且没有 P2P 对端时上报 `relay-failed`。`decrypt-failed`、`encryption-failed`、`room-full`、`password-required`、`invalid-room`、`send-failed` 不触发降级。
 - `/api/relay` 不可用不影响 P2P；Vercel 生产/预览环境未配置 Redis 时返回 503。
 
 中继协议与服务端：
 
-- 客户端使用 WebSocket 连接同域 `/api/relay`：`join` 注册成员并携带哈希房间 ID、client ID 与显示名；`message` 发送密文；`heartbeat` 续期；`leave` 主动离开。服务端推送 `presence`、`message` 与 `error` 帧。
+- 客户端使用 WebSocket 连接同域 `/api/relay`：`join` 注册成员并携带哈希房间 ID、client ID 与显示名；`message` 发送密文（房间设置等控制消息的 `payload` 为 `c.` 前缀加密文，服务端仍按不透明字符串转发）；`heartbeat` 续期；`leave` 主动离开。服务端推送 `presence`、`message` 与 `error` 帧。
 - `GET /api/relay` 为健康检查；`POST /api/relay` 返回 426（要求 WebSocket Upgrade）；支持 CORS `*`。
 - 帧约束：房间 ID 为 16–128 位 Base64URL（客户端已哈希）、client ID 为 8–128 位、显示名不超过 64 字符、密文 payload 不超过 65536 字符、单帧不超过 96 KiB。
 - 服务端限制：每房间最多 64 个连接、客户端心跳超时 45s、房间 TTL 24h。64 人上限只是资源保护，不等同于 `RoomPolicy.maxParticipants`。
@@ -313,11 +359,12 @@ URL 房间规则：
 | 文件 | 职责 |
 | --- | --- |
 | `chat/ChatPage.vue` | 页面布局、滚动控制、页面入场动画、错误文本展示、组合组件 |
-| `chat/components/ChatMenu.vue` | 右上角菜单按钮、分享 URL、打开状态面板 |
+| `chat/components/ChatMenu.vue` | 右上角菜单按钮、分享 URL、打开状态面板与设置面板 |
 | `chat/components/StatusPanel.vue` | 状态面板：小屏底部抽屉、大屏居中弹窗，展示连接方式、状态、成员、房间 ID 与中继地址 |
+| `chat/components/RoomSettingsPanel.vue` | 房间设置面板：小屏底部抽屉、大屏居中弹窗，配置阅后即焚与消息数量并同步全房间 |
 | `chat/components/ChatComposer.vue` | 输入框、自适应高度、Enter 发送、Shift+Enter 换行、IME 防误触、发送按钮动画 |
 | `chat/components/ChatMessage.vue` | 单条消息展示与入场动画；普通消息左右对齐，系统通知水平居中 |
-| `chat/composables/useChat.ts` | 将 `ChatSession` 的状态订阅与生命周期接到 Vue |
+| `chat/composables/useChat.ts` | 将 `ChatSession` 的状态订阅、生命周期与 `send` / `updateSettings` 接到 Vue |
 | `chat/errorMessage.ts` | 将领域错误码映射为用户可读文案 |
 | `style.css` | Tailwind v4 入口、主题 token、全局深色基础样式、隐藏滚动条、减少动效处理 |
 
@@ -325,8 +372,8 @@ URL 房间规则：
 
 - `useChat(session)` 在 `onMounted` 订阅状态并调用 `connect()`，在 `onUnmounted` 调用 `disconnect()`。
 - 消息数量变化后自动滚动到底部。
-- 页面只有消息区（含系统通知）、输入区、错误文本（仅错误时显示）与右上角菜单按钮；菜单与状态面板仅在用户主动打开时出现。
-- 当前没有页眉、常驻状态栏、空状态、中心指示灯、常驻复制按钮、消息气泡、时间戳、分隔线或提示文案；系统通知与菜单/状态面板内功能性文案是唯一允许的提示性文本。
+- 页面只有消息区（含系统通知）、输入区、错误文本（仅错误时显示）与右上角菜单按钮；菜单、状态面板与设置面板仅在用户主动打开时出现。
+- 当前没有页眉、常驻状态栏、空状态、中心指示灯、常驻复制按钮、常驻设置按钮、消息气泡、时间戳、分隔线或提示文案；系统通知与菜单/状态/设置面板内功能性文案是唯一允许的提示性文本。
 - 当前消息组件只渲染 `message.text`：系统消息（`kind === 'system'` 或 `author === 'system'`）水平居中、小号弱化文字；普通消息左右对齐。未来媒体消息、引用、撤回、已读、发送者名称在 UI 层按 `kind` / `sender` / `replyTo` / `status` 分支展示。
 - 具体视觉与动效规范见 `docs/design.md`。
 
@@ -456,11 +503,53 @@ Trystero room.ready 成功，但信令不可用或 P2P 未建立
 
 中继 WebSocket 连接直接承担实时收发；空闲时只发 `15s` heartbeat。连接断开后客户端指数退避重连，服务端按心跳超时清理成员。P2P 正常的页面不会切换到中继，因此打开页面后不会产生 `/api/relay` 轮询请求。
 
+### 5.6 房间设置同步
+
+```text
+用户在 RoomSettingsPanel 点击选项
+  → ChatMenu.updateSettings(settings)
+  → ChatSession.updateSettings(settings)
+      → parseRoomSettings 校验（仅允许 5000/10000ms、5/10 条）
+      → version = 本地版本 + 1，updatedBy = 自身参与者 id
+      → applySettings：立即更新 state.settings，并裁剪消息 / 重排或清理阅后即焚定时器
+      → transport.sendControl({ type: 'room-settings', settings, version, updatedBy })
+          → P2P：Trystero control 动作，cipher.encryptControl（AAD roomId\0control）→ action.send
+          → 中继：cipher.encryptControl → WebSocket message 帧 { type: 'message', payload: 'c.' + wire }
+  → 对端 transport.onControl → cipher.decryptControl → ChatSession.onControl
+      → parseChatControlMessage 校验
+      → version 更大则采纳；同版本按 updatedBy 字典序决胜；旧版本忽略
+      → applySettings 更新本端 state.settings 并同步消息行为
+
+新成员加入 / 参与者变化
+  → ChatSession.onParticipantsChange
+  → 若 settingsVersion > 0 且存在其他成员：广播当前 room-settings
+  → 新成员接收后按版本规则采纳；版本为 0 时不广播
+```
+
+### 5.7 阅后即焚与消息数量
+
+```text
+消息发送或接收
+  → ChatSession.append()
+      → 非系统消息：若 burnAfterReadMs 生效，expiresAt = 本地 now + burnAfterReadMs
+      → 按 maxMessages（动态设置优先于 RoomPolicy.retention.maxMessages）裁剪最近消息
+      → syncExpiryTimers 为带 expiresAt 的消息启动 setTimeout
+      → 定时器到期：从本端 state.messages 移除该消息（不通知对端、不持久化）
+      → 系统通知不参与阅后即焚
+
+设置变化
+  → applySettings()
+      → 阅后即焚配置变化：对所有已有非系统消息重置 expiresAt = now + 新值（或关闭时清理 expiresAt）
+      → 消息数量配置变化：立即裁剪已有消息列表
+      → 同步清理已移除消息的定时器 / 重排计时器
+      → 关闭阅后即焚：取消所有定时器并清除相关 expiresAt
+```
+
 ## 6. 未来功能适配表
 
 | 功能 | 现有扩展点 | 后续落点 |
 | --- | --- | --- |
-| 只保留最近 5 条 / 阅后即焚 | `MessageRetentionPolicy { maxMessages, ttlMs }`、`ChatMessage.expiresAt`、`ChatSession.append()` | 在 `createPrivateRoom` / `createGroupRoom` 设置 `retention`；增加定时清理过期消息的 timer；UI 按 `expiresAt` 显示或隐藏 |
+| 只保留最近 5/10 条 / 阅后即焚 5/10 秒（已实现） | `RoomSettings`、`RoomControl`、`ChatMessage.expiresAt`、`ChatSession.append()` / `updateSettings()`、`ChatTransport.sendControl` / `onControl` | 已由 `ChatSession` 定时移除过期消息、按 `maxMessages` 裁剪，并通过加密 `room-settings` 控制消息在房间内同步（含后加入成员）；`RoomPolicy.retention` 保留为静态兼容策略 |
 | 房间人数 / 私聊最多 2 人 / 第三人处理 | `RoomPolicy.maxParticipants`、`Participant[]`、`ChatErrorCode 'room-full'`、`onParticipantsChange` | 传输层把 `maxParticipants` 映射到 Trystero `maxUsers`；处理 `room-full`；必要时清空消息并关闭会话；UI 只通过 `participants` 展示成员 |
 | 私聊 / 群聊 | `RoomKind`、`createPrivateRoom`、`createGroupRoom`、`ChatState.roomKind` | 应用入口根据 URL 或用户选择创建对应 `ChatRoom`；UI 根据 `roomKind` 决定是否展示发送者名称、成员列表等 |
 | 群聊显示发送者名字 | `MessageSender`、`Participant.displayName`、`ChatPayload.sender` | 传输层在载荷中携带发送者显示名；UI 在 `roomKind === 'group'` 时展示 |
@@ -469,7 +558,7 @@ Trystero room.ready 成功，但信令不可用或 P2P 未建立
 | 发送前加密 / 接收后解密 | `MessageCipher` 端口、`CipherContext { roomId, password? }`、`WebCryptoMessageCipher` | 已由 `WebCryptoMessageCipher` 实现并注入 P2P 与中继传输；后续媒体二进制复用同一 cipher |
 | P2P 失败自动降级 | `FallbackChatTransport`、`RelayChatTransport`、`apps/web/server/relay.ts` | 已实现懒加载中继、WebSocket 实时传输、心跳与重连；P2P 正常时不请求中继；后续新增协议动作时同步更新客户端、服务端与文档 |
 | 房间密码 / 进入前输入密码 | `ChatRoom.password`、`RoomPolicy.passwordRequired`、`ChatErrorCode 'password-required'` | 应用入口增加密码门控流程，创建带密码的 `ChatRoom`；Trystero 已支持 `password` 参数；UI 增加进入前密码页/弹层时需同步更新设计文档 |
-| 不缓存聊天痕迹 | 消息只在 `ChatSession` 内存数组；`retention` 可限制数量/TTL | 除 `sessionStorage` 的会话身份键（随机客户端 ID 与显示名）外，不写入 localStorage/IndexedDB；加密、消息与媒体缓存同样只能存在内存中 |
+| 不缓存聊天痕迹 | 消息与房间设置只在 `ChatSession` 内存中；`RoomSettings` / `retention` 可限制数量/TTL | 除 `sessionStorage` 的会话身份键（随机客户端 ID 与显示名）外，不写入 localStorage/IndexedDB；设置、加密、消息与媒体缓存同样只能存在内存中 |
 | 语音 / 视频通话 | 建议新增独立 `CallTransport` 领域端口，不要污染 `ChatTransport` | 在基础设施用 Trystero `addStream` / `onPeerStream` 实现；在应用层新增 `CallSession`；UI 后续接入 |
 | 防截屏 / 防录屏 | 平台能力端口（例如 `ScreenProtection`），由桌面端/手机端实现 | Web 无法可靠阻止系统截屏/录屏；在 `apps/desktop` / `apps/mobile` 或对应基础设施实现，并由应用入口注入 |
 | 消息引用 | `ChatMessage.replyTo`、`ChatPayload.replyTo`、`MessageReply` | 发送时带上被引用消息 id/预览；UI 在消息上方展示引用块（需更新设计文档） |
@@ -478,17 +567,18 @@ Trystero room.ready 成功，但信令不可用或 P2P 未建立
 
 ## 7. 隐私与安全边界
 
-- 聊天记录只保存在 `ChatSession` 的内存数组中；刷新页面即丢失，不向新加入者重放。
+- 聊天记录与房间设置只保存在 `ChatSession` 的内存中；刷新页面即丢失，不向新加入者重放历史消息（仅通过控制消息同步当前房间设置）。
 - 仅允许在 `sessionStorage` 中保存一个会话级身份键（随机客户端 ID 与 4 位显示名），用于刷新后保持同一名字并避免中继出现重复成员；关闭标签页即清除，不得写入房间 ID、密码、消息、密钥或聊天记录。不写入 localStorage、IndexedDB，不设置 Cookie，不使用账号或分析服务。
 - Trystero 使用 `identity: 'none'`，不持久化 Trystero 用户身份；会话级显示名通过独立 presence 动作交换。
-- 消息在 P2P 与中继路径都先经过 `WebCryptoMessageCipher` 做应用层 AES-GCM 端到端加密；WebRTC 额外提供 DTLS。无密码时密钥由房间 ID 派生，知道完整房间链接的人可以解密。
-- 公共 Nostr 中继只负责信令交换，可以看到连接元数据，但无法读取消息内容；`/api/relay` 只看到哈希后的房间 ID、随机客户端 ID、4 位显示名、时间戳与密文，不保存明文消息、原始房间 ID、密钥或聊天历史。
+- 消息与控制消息在 P2P 与中继路径都先经过 `WebCryptoMessageCipher` 做应用层 AES-GCM 端到端加密；WebRTC 额外提供 DTLS。控制消息使用独立 AAD `${roomId}\0control`；无密码时密钥由房间 ID 派生，知道完整房间链接的人可以解密。
+- 公共 Nostr 中继只负责信令交换，可以看到连接元数据，但无法读取消息内容；`/api/relay` 只看到哈希后的房间 ID、随机客户端 ID、4 位显示名、时间戳与密文（控制消息以 `c.` 前缀的密文负载区分），不保存明文消息、原始房间 ID、密钥或聊天历史。
 - `/api/relay` 仅作为 P2P 失败时的备用通道，使用 Upstash Redis 临时保存成员状态并通过 Pub/Sub 转发密文（心跳超时 45s、房间 TTL 24h）；Vercel 与 Upstash 可见客户端 IP 和请求元数据，不要对外宣称“完全匿名”。
 - 当前未配置 TURN；`/api/relay` 仍依赖部署可用性，不要对外宣称“任何网络环境都能连接”。生产环境可在 `TrysteroChatTransport` 中通过 `turnConfig` 配置 TURN。
 - 浏览器要求安全上下文：本地使用 `localhost`，线上必须 HTTPS（Web Crypto 与 WebRTC 需要安全上下文）。
 - 房间 ID 使用安全随机数，不应改为可预测值；不要把密码写入 URL、日志或本地存储。
 - Vercel 生产/预览环境必须配置 Upstash Redis（`REDIS_URL`）；未配置时 `/api/relay` 返回 503，P2P 仍可工作。
 - 防截屏/防录屏在 Web 端无法保证，不要对外宣称 Web 端具备该能力。
+- 阅后即焚由每个客户端各自在本端消息列表中定时移除消息；不会远程撤回或销毁对方设备上已缓存的数据，不要对外宣称可远程撤回。
 
 ## 8. 扩展方式
 
@@ -501,8 +591,8 @@ Trystero room.ready 成功，但信令不可用或 P2P 未建立
 
 ### 新增房间能力
 
-1. 在 `RoomPolicy` / `ChatRoom` 中增加策略字段。
-2. 在 `ChatSession` 读取策略（如 retention）或在传输层映射（如 maxUsers/password）。
+1. 在 `RoomPolicy` / `ChatRoom` 或 `RoomSettings` / `RoomControl` 中增加策略/设置字段与校验。
+2. 在 `ChatSession` 读取策略/设置（如 retention、RoomSettings）或在传输层映射（如 maxUsers/password）。
 3. 在组合根决定如何创建房间（URL、密码门控、群聊选择等）。
 4. 更新本文档、`AGENTS.md` 与 `docs/development.md` 的隐私/部署说明；`README.md` 保持 3 行不变。
 

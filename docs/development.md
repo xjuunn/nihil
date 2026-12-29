@@ -75,18 +75,18 @@ npm install
 
 ## 7. 未来功能扩展约定
 
-后续功能（阅后即焚、最近 N 条、私聊/群聊、人数限制、房间密码、媒体消息、引用、撤回、输入/已读状态、通话、防截屏等）必须先按 `docs/architecture.md` 的扩展点落位，不要直接在 UI 中堆逻辑：
+后续功能（私聊/群聊、人数限制、房间密码、媒体消息、引用、撤回、输入/已读状态、通话、防截屏等）必须先按 `docs/architecture.md` 的扩展点落位，不要直接在 UI 中堆逻辑：
 
-- 房间规则：`packages/domain/src/chat/Room.ts` 的 `RoomPolicy` / `ChatRoom`。
+- 房间规则：`packages/domain/src/chat/Room.ts` 的 `RoomPolicy` / `ChatRoom`；动态房间设置使用 `RoomSettings.ts` 的 `RoomSettings`，控制消息使用 `RoomControl.ts` 的 `ChatControlMessage`，不要另起一套同步协议。
 - 消息类型与附件：`packages/domain/src/chat/ChatMessage.ts` 的 `MessageKind` / `MessageAttachment` / `parseChatPayload`。
 - 成员与状态：`Participant` 与 `ChatTransportHandlers.onParticipantsChange` / 可选 `onTyping` / `onReadReceipt`。
 - 错误：domain 的 `ChatErrorCode`；UI 文案只在 `packages/ui/src/chat/errorMessage.ts` 映射。
-- 加密：domain 的 `MessageCipher` 端口；`WebCryptoMessageCipher` 已实现 AES-GCM + HKDF-SHA256，由 `apps/*` 组合根同时注入 P2P 与中继传输。
+- 加密：domain 的 `MessageCipher` 端口；`WebCryptoMessageCipher` 已实现 AES-GCM + HKDF-SHA256（普通消息 AAD 为 `roomId`，控制消息 AAD 为 `${roomId}\0control`），由 `apps/*` 组合根同时注入 P2P 与中继传输。
 - P2P/中继降级：`FallbackChatTransport` 组合 `TrysteroChatTransport` 与 `RelayChatTransport`；`/api/relay` 的 WebSocket 运行时与 Redis/内存 broker 在 `apps/web/server/relay.ts`。
-- 保留策略：`RoomPolicy.retention`，由 `ChatSession.append()` 统一处理。
+- 保留策略与房间设置：`RoomSettings`（阅后即焚 5/10 秒、消息数量 5/10 条）通过 `ChatTransport.sendControl` / `onControl` 同步，由 `ChatSession.updateSettings()` / `onControl` 按 `version` + `updatedBy` 收敛；`ChatSession.append()` 与设置更新统一处理消息过期定时器与 `maxMessages` 裁剪；`RoomPolicy.retention` 保留为静态兼容策略。
 - 通话、防截屏/录屏：后续新增独立端口，不要扩展 `ChatTransport`。
 
-当前已实现文本消息、系统通知、应用层端到端加密、P2P/中继自动降级与默认无限制保留；其他字段是扩展点，不代表功能已经完成。实现任何一项功能时，同步更新 `docs/architecture.md`、`docs/design.md`、`AGENTS.md` 与用户向说明（如涉及）。
+当前已实现文本消息、系统通知、房间设置同步（阅后即焚与消息数量）、应用层端到端加密、P2P/中继自动降级；其他字段是扩展点，不代表功能已经完成。实现任何一项功能时，同步更新 `docs/architecture.md`、`docs/design.md`、`AGENTS.md` 与用户向说明（如涉及）。
 
 ## 8. 新增 workspace 的步骤
 
@@ -126,12 +126,16 @@ npm run build
 6. 移动端 390px、320px 宽度无横向滚动。
 7. 界面符合 `docs/design.md`：全局深色、一体化、无卡片、无多余元素/线条/提示。
 8. 打开房间后只有系统通知，没有中心指示灯、空状态或“说点什么吧”等文案。
-9. 右上角菜单按钮可见；点击后菜单包含“分享”和“状态”，分享复制当前 URL，状态打开面板；状态面板在小屏为底部抽屉、大屏为居中弹窗，显示连接方式、连接状态、在线成员、显示名、房间 ID 与中继地址；Escape/遮罩/关闭按钮可关闭。
-10. `prefers-reduced-motion` 下功能正常。
-11. 错误状态只显示一行小号错误文字，不出现卡片或边框。
-12. `GET http://localhost:3003/api/relay` 返回 `{"ok":true,"store":"memory"}`；`POST /api/relay` 返回 426。P2P 正常连接时，Network 中不应出现 `/api/relay` 请求；只有 P2P 失败或 5000ms 宽限后仍无对端时才建立 `/api/relay` WebSocket。
-13. 阻断外部 `wss://`（不要阻断 localhost）后，两个页面在数秒内自动切换到 `/api/relay` WebSocket，仍显示加入/离开通知并可双向收发消息；抓包确认 WebSocket `message` 帧的 `payload` 是密文而不是聊天明文，且没有周期性 HTTP 轮询。
-14. 生产/预览环境配置 Upstash Redis（`REDIS_URL`）后，`GET /api/relay` 返回 `{"ok":true,"store":"redis"}`；未配置 Redis 返回 503，P2P 仍可工作。模拟阻断公网信令时，Trystero 自身的 WebSocket 网络错误可忽略。
+9. 右上角菜单按钮可见；点击后菜单包含“分享”“状态”和“设置”，分享复制当前 URL，状态打开状态面板；状态面板在小屏为底部抽屉、大屏为居中弹窗，显示连接方式、连接状态、在线成员、显示名、房间 ID 与中继地址；Escape/遮罩/关闭按钮可关闭。
+10. 设置面板在小屏为底部抽屉、大屏为居中弹窗；包含“阅后即焚”（关闭/阅读后 5 秒/阅读后 10 秒）与“消息数量”（不限制/最后 5 条/最后 10 条）两组单选，选中态清晰，无边框/阴影/分隔线/额外提示文案；`role="dialog"`、`role="radiogroup"`、`role="radio"`、`aria-checked` 语义正确；Escape/遮罩/关闭按钮可关闭且焦点回到菜单按钮。
+11. 两个页面使用同一 URL 连接后，任一页面切换阅后即焚或消息数量，另一页面立即同步选中态与行为；新成员在设置生效后加入，也自动同步当前设置；版本冲突按 `version` + `updatedBy` 收敛。
+12. 开启阅后即焚（5 秒或 10 秒）后发送消息，双方本端消息在计时到期后自动消失，系统通知不消失；关闭后已有消息不再计时消失；设置变化时已有非系统消息立即按新配置重排计时。
+13. 设置“最后 5 条”或“最后 10 条”后，已有消息立即裁剪，新消息仅保留最近 N 条；切换回“不限制”后新消息不再裁剪。
+14. `prefers-reduced-motion` 下功能正常。
+15. 错误状态只显示一行小号错误文字，不出现卡片或边框。
+16. `GET http://localhost:3003/api/relay` 返回 `{"ok":true,"store":"memory"}`；`POST /api/relay` 返回 426。P2P 正常连接时，Network 中不应出现 `/api/relay` 请求；只有 P2P 失败或 5000ms 宽限后仍无对端时才建立 `/api/relay` WebSocket。
+17. 阻断外部 `wss://`（不要阻断 localhost）后，两个页面在数秒内自动切换到 `/api/relay` WebSocket，仍显示加入/离开通知并可双向收发消息；抓包确认 WebSocket `message` 帧的 `payload` 是密文而不是聊天明文，且没有周期性 HTTP 轮询；房间设置控制消息以 `c.` 前缀密文负载传输。
+18. 生产/预览环境配置 Upstash Redis（`REDIS_URL`）后，`GET /api/relay` 返回 `{"ok":true,"store":"redis"}`；未配置 Redis 返回 503，P2P 仍可工作。模拟阻断公网信令时，Trystero 自身的 WebSocket 网络错误可忽略。
 
 ## 10. 文档同步流程
 
@@ -166,7 +170,7 @@ REDIS_URL=rediss://...
 - 在 Vercel 项目的 Environment Variables 中为 Production 与 Preview 配置 `REDIS_URL`；修改后重新部署。
 - 生产/预览环境未配置 `REDIS_URL` 时，`/api/relay` 返回 503；P2P 仍可工作，但无法降级。
 - 健康检查：`GET https://<domain>/api/relay`，正常返回 `{"ok":true,"store":"redis"}`。
-- 客户端协议：WebSocket 连接 `wss://<domain>/api/relay`，发送 `join` / `message` / `heartbeat` / `leave` 帧，接收 `presence` / `message` / `error` 帧；`POST /api/relay` 返回 426；`GET` 为健康检查；支持 CORS `*`。
+- 客户端协议：WebSocket 连接 `wss://<domain>/api/relay`，发送 `join` / `message` / `heartbeat` / `leave` 帧，接收 `presence` / `message` / `error` 帧；房间设置等控制消息复用 `message` 帧，`payload` 为 `c.` 前缀的密文字符串，服务端保持不透明转发，无需修改服务端协议；`POST /api/relay` 返回 426；`GET` 为健康检查；支持 CORS `*`。
 - 中继只临时保存哈希后的房间 ID、随机客户端 ID、4 位显示名、时间戳与在线状态；密文仅通过 Redis Pub/Sub 实时转发，不保存聊天历史。客户端使用 `sessionStorage` 中同一会话的客户端 ID 与显示名，刷新后同一客户端 ID 直接覆盖旧记录，避免中继残留重复成员。
 - `/api/relay` 是公开 WebSocket 端点，没有账号体系；Vercel 与 Upstash 可见客户端 IP 与请求元数据。不要对外宣称“完全匿名”或“任何网络环境都能连接”。
 - 生产环境必须使用 HTTPS（Web Crypto、WebRTC 与 WSS 需要安全上下文）。

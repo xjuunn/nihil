@@ -1,5 +1,6 @@
 import { onMounted, onUnmounted, shallowRef } from 'vue'
 import type { ChatSession, ChatState } from '@nihil/application'
+import type { RoomSettings } from '@nihil/domain'
 
 export function useChat(session: ChatSession) {
   const state = shallowRef<ChatState>(session.getState())
@@ -18,6 +19,7 @@ export function useChat(session: ChatSession) {
   })
 
   const sendMessage = (text: string) => session.send(text)
+  const updateSettings = (settings: RoomSettings) => session.updateSettings(settings)
 
-  return { state, sendMessage }
+  return { state, sendMessage, updateSettings }
 }

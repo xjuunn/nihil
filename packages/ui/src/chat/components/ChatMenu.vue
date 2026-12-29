@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { animate } from 'animejs'
 import { nextTick, onMounted, onUnmounted, ref } from 'vue'
-import type { ChatConnectionInfo, ConnectionStatus, Participant } from '@nihil/domain'
+import type {
+  ChatConnectionInfo,
+  ConnectionStatus,
+  Participant,
+  RoomSettings,
+} from '@nihil/domain'
+import RoomSettingsPanel from './RoomSettingsPanel.vue'
 import StatusPanel from './StatusPanel.vue'
 
 const props = defineProps<{
@@ -9,10 +15,13 @@ const props = defineProps<{
   status: ConnectionStatus
   participants: readonly Participant[]
   roomId: string
+  settings: RoomSettings
+  updateSettings: (settings: RoomSettings) => Promise<boolean>
 }>()
 
 const menuOpen = ref(false)
 const statusOpen = ref(false)
+const settingsOpen = ref(false)
 const copied = ref(false)
 const menuButton = ref<HTMLButtonElement | null>(null)
 const menuPanel = ref<HTMLElement | null>(null)
@@ -119,6 +128,16 @@ function closeStatus(): void {
   void nextTick(() => menuButton.value?.focus())
 }
 
+function openSettings(): void {
+  menuOpen.value = false
+  settingsOpen.value = true
+}
+
+function closeSettings(): void {
+  settingsOpen.value = false
+  void nextTick(() => menuButton.value?.focus())
+}
+
 function handleKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape' && menuOpen.value) closeMenu()
 }
@@ -191,6 +210,14 @@ onUnmounted(() => {
       >
         状态
       </button>
+      <button
+        type="button"
+        role="menuitem"
+        class="flex w-full items-center rounded-lg px-3 py-2 text-left text-sm text-ink/80 transition hover:bg-ink/5 hover:text-ink"
+        @click="openSettings"
+      >
+        设置
+      </button>
     </div>
   </div>
 
@@ -201,5 +228,12 @@ onUnmounted(() => {
     :participants="participants"
     :room-id="roomId"
     @close="closeStatus"
+  />
+
+  <RoomSettingsPanel
+    :open="settingsOpen"
+    :settings="settings"
+    :update-settings="updateSettings"
+    @close="closeSettings"
   />
 </template>

@@ -12,11 +12,6 @@ export interface RoomLockPort {
   verify(roomId: string, lock: RoomLock, password: string): Promise<boolean>
 }
 
-export type ChatControlMessage = {
-  readonly type: 'room-lock'
-  readonly lock: RoomLock
-}
-
 export function parseRoomLock(value: unknown): RoomLock | null {
   if (!isRecord(value)) return null
 
@@ -26,14 +21,6 @@ export function parseRoomLock(value: unknown): RoomLock | null {
   if (salt.length > 128 || verifier.length > 128) return null
 
   return { salt, verifier }
-}
-
-export function parseChatControlMessage(value: unknown): ChatControlMessage | null {
-  if (!isRecord(value) || value.type !== 'room-lock') return null
-
-  const lock = parseRoomLock(value.lock)
-  if (!lock) return null
-  return { type: 'room-lock', lock }
 }
 
 function isBase64Url(value: string): boolean {

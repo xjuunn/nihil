@@ -5,20 +5,24 @@ import {
   type RoomError,
   type Unsubscribe,
 } from 'trystero'
-import type {
-  ChatError,
-  ChatPayload,
-  ChatRoom,
-  ChatTransport,
-  ChatTransportHandlers,
-  MessageCipher,
-  Participant,
+import {
+  createDefaultDisplayName,
+  MAX_DISPLAY_NAME_LENGTH,
+  parseChatControlMessage,
+  type ChatControlMessage,
+  type ChatError,
+  type ChatPayload,
+  type ChatRoom,
+  type ChatTransport,
+  type ChatTransportHandlers,
+  type MessageCipher,
+  type Participant,
 } from '@nihil/domain'
-import { createDefaultDisplayName, MAX_DISPLAY_NAME_LENGTH } from '@nihil/domain'
 import type { CipherContext } from '@nihil/domain'
 
 const APP_ID = 'nihil.app/chat'
 const MESSAGE_ACTION = 'message'
+const CONTROL_ACTION = 'control'
 const PRESENCE_ACTION = 'presence'
 const PRESENCE_FALLBACK_MS = 2_000
 const RELAY_URLS = [
@@ -31,6 +35,7 @@ const RELAY_URLS = [
 ]
 
 type WirePayload = ChatPayload | string
+type ControlWirePayload = ChatControlMessage | string
 
 interface PresencePayload {
   readonly displayName: string
@@ -44,6 +49,7 @@ export class TrysteroChatTransport implements ChatTransport {
   private readonly configuredDisplayName?: string
   private room: Room | null = null
   private action: MessageAction<WirePayload> | null = null
+  private controlAction: MessageAction<ControlWirePayload> | null = null
   private presenceAction: MessageAction<PresencePayload> | null = null
   private unsubscribers: Unsubscribe[] = []
   private handlers: ChatTransportHandlers | null = null
@@ -78,13 +84,18 @@ export class TrysteroChatTransport implements ChatTransport {
     this.room = room
 
     const action = room.makeAction<WirePayload>(MESSAGE_ACTION)
+    const controlAction = room.makeAction<ControlWirePayload>(CONTROL_ACTION)
     const presenceAction = room.makeAction<PresencePayload>(PRESENCE_ACTION)
     this.action = action
+    this.controlAction = controlAction
     this.presenceAction = presenceAction
 
     this.unsubscribers = [
       action.onMessage((wire) => {
         void this.handleIncoming(wire)
+      }),
+      controlAction.onMessage((wire) => {
+        void this.handleIncomingControl(wire)
       }),
       presenceAction.onMessage((payload, context) => {
         this.handlePresence(payload, context.userId)
@@ -126,6 +137,18 @@ export class TrysteroChatTransport implements ChatTransport {
     await this.action.send(wire)
   }
 
+  async sendControl(message: ChatControlMessage): Promise<void> {
+    if (!this.controlAction) throw new Error('聊天室尚未连接')
+
+    let wire: ControlWirePayload = message
+    if (this.cipher && this.cipherContext) {
+      if (!this.cipher.encryptControl) throw new Error('加密器不支持控制消息')
+      wire = await this.cipher.encryptControl(message, this.cipherContext)
+    }
+
+    await this.controlAction.send(wire)
+  }
+
   async leave(): Promise<void> {
     const room = this.room
     this.cleanup()
@@ -151,6 +174,32 @@ export class TrysteroChatTransport implements ChatTransport {
 
     if (typeof wire === 'string') return
     handlers.onMessage(wire)
+  }
+
+  private async handleIncomingControl(wire: ControlWirePayload): Promise<void> {
+    const handlers = this.handlers
+    if (!handlers) return
+
+    if (this.cipher && this.cipherContext) {
+      if (typeof wire !== 'string' || !this.cipher.decryptControl) {
+        handlers.onError({ code: 'decrypt-failed' })
+        return
+      }
+
+      try {
+        const message = await this.cipher.decryptControl(wire, this.cipherContext)
+        if (this.handlers !== handlers) return
+        if (message) handlers.onControl?.(message)
+        else handlers.onError({ code: 'decrypt-failed' })
+      } catch {
+        handlers.onError({ code: 'decrypt-failed' })
+      }
+      return
+    }
+
+    if (typeof wire === 'string') return
+    const message = parseChatControlMessage(wire)
+    if (message) handlers.onControl?.(message)
   }
 
   private handlePresence(payload: PresencePayload, userId: string): void {
@@ -240,6 +289,7 @@ export class TrysteroChatTransport implements ChatTransport {
     this.peerDisplayNames.clear()
     this.handlers = null
     this.action = null
+    this.controlAction = null
     this.presenceAction = null
     this.room = null
     this.selfId = null

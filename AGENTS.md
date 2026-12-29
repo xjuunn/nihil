@@ -20,6 +20,7 @@
 - 核心功能封装在 `packages/*`，`apps/*` 只负责平台启动与依赖装配。
 - 聊天传输默认使用 Trystero（WebRTC 点对点，Nostr 公共中继完成信令交换）；P2P 不可用时自动降级到 Web 端 `/api/relay` 密文中继（Vercel Function WebSocket + Upstash Redis 临时存储），中继不读取消息内容。
 - 界面是全局深色、单页、一体化、极简风格，没有浅色主题。
+- 当前已实现文本消息、本地系统通知（加入/离开房间）、房间级设置同步（阅后即焚 5/10 秒、只显示最后 5/10 条消息）、应用层 AES-GCM 端到端加密与 P2P/中继自动降级。
 
 ## 3. 常用命令
 
@@ -106,13 +107,13 @@ npm run typecheck -w @nihil/ui
 
 以下模型和端口已经为后续功能预留，不要绕开它们另起一套实现：
 
-- **房间策略**：房间类型（`private` / `group`）、人数上限、密码、消息保留策略统一放在 `@nihil/domain` 的 `Room.ts` / `RoomPolicy` 中。不要在 UI 或传输层硬编码“私聊 2 人”等规则。
+- **房间策略与设置**：房间类型（`private` / `group`）、人数上限、密码、静态保留策略统一放在 `@nihil/domain` 的 `Room.ts` / `RoomPolicy` 中；房间内动态同步的阅后即焚与消息数量设置放在 `RoomSettings.ts`，控制消息联合类型放在 `RoomControl.ts`。不要在 UI 或传输层硬编码“私聊 2 人”、5/10 秒或 5/10 条等规则。
 - **消息模型**：消息类型（文本/图片/视频/语音/文件/表情/系统）、附件元数据、引用、过期时间、发送状态统一放在 `ChatMessage.ts`。新增类型必须同步扩展 `parseChatPayload` 校验，不能直接透传未校验的远端数据。
 - **参与者**：成员列表、显示名、在线状态、输入状态、已读位置统一使用 `Participant`；成员变化通过 `onParticipantsChange` 传递完整列表，不要只维护人数。默认显示名由会话级随机客户端 ID 通过 `createDefaultDisplayName` 生成 4 位字符，并保存在 `sessionStorage` 的会话身份键中，刷新页面保持不变；P2P 通过 presence 动作、中继通过 WebSocket join 帧同步显示名，缺失时才用 `createDefaultDisplayName(id)` 兜底。后续改名覆盖 `Participant.displayName` 即可。
 - **系统通知**：加入/离开房间通知使用 `kind: 'system'`、`author: 'system'`，由 `ChatSession` 本地生成并写入消息列表，不通过传输端口发送；文案在应用层组装（当前为“你加入了房间”“XXXX 加入了房间”“XXXX 离开了房间”），UI 只负责水平居中渲染。通知按显示名去重，离开通知延迟 `8000ms` 确认，避免刷新时同一名字被重复宣布加入/离开。
 - **错误语义**：domain 只定义 `ChatErrorCode`，基础设施和应用层只传递错误码；中文文案只在 `packages/ui/src/chat/errorMessage.ts` 中映射，不要在基础设施或应用层返回 UI 文案。`relay-failed` 同时覆盖信令中继和备用中继失败；Fallback 在备用通道可用时吞掉可降级的 P2P 错误。
-- **消息加密**：应用层只处理明文 `ChatPayload`；发送前加密、接收后解密由 `MessageCipher` 端口负责，当前由 `WebCryptoMessageCipher` 实现 AES-GCM（HKDF-SHA256 从 `roomId` 与可选 `password` 派生密钥），并注入 P2P 与中继传输。中继服务端只接触密文字符串，不要在组件中直接做加解密。
-- **消息保留**：只保留最近 N 条、阅后即焚等规则通过 `RoomPolicy.retention` 配置，由 `ChatSession` 统一处理；默认不限制，不能影响当前行为。
+- **消息加密**：应用层只处理明文 `ChatPayload` 与控制消息；发送前加密、接收后解密由 `MessageCipher` 端口负责，当前由 `WebCryptoMessageCipher` 实现 AES-GCM（HKDF-SHA256 从 `roomId` 与可选 `password` 派生密钥），并注入 P2P 与中继传输。控制消息使用同一密钥但 AAD 为 `${roomId}\0control` 做域分离；中继服务端只接触密文字符串，不要在组件中直接做加解密。
+- **消息保留与房间设置**：动态设置模型为 `RoomSettings { burnAfterReadMs?: 5000 | 10000; maxMessages?: 5 | 10 }`，通过 `ChatTransport.sendControl` / `onControl` 发送 `room-settings` 控制消息同步；使用 Lamport 风格 `version` + `updatedBy` 做后写覆盖与同版本字典序决胜。`ChatSession` 负责本端计时与裁剪：阅后即焚从消息在本端显示开始计时，到期移除；系统通知不参与阅后即焚；设置变化时立即对已有非系统消息重新应用计时/裁剪；关闭阅后即焚时取消定时器并清理相关 `expiresAt`；版本为 0 时不主动广播，参与者变化且版本大于 0 时广播当前设置以同步后加入成员。`RoomPolicy.retention` 作为静态兼容策略保留，动态设置优先。
 - **容量控制**：`RoomPolicy.maxParticipants` 已建模，但当前传输层尚未启用容量拒绝；实现私聊 2 人/第三人处理时，在传输层映射 Trystero `maxUsers` 并配合 `room-full` 错误与成员事件处理。中继服务端的 64 人上限只是资源保护，不等同于房间策略。
 - **通话与平台安全**：语音/视频通话、防截屏/录屏属于独立平台能力，后续应新增独立端口（如 `CallTransport`、`ScreenProtection`），不要塞进 `ChatTransport` 或 UI 组件。
 
@@ -123,11 +124,11 @@ npm run typecheck -w @nihil/ui
 当前设计是强约束，不是建议。任何界面改动都必须遵守 `docs/design.md`。
 
 - 全局深色主题，没有浅色主题、没有主题切换、不根据 `prefers-color-scheme` 切换明暗。
-- 单页、一体化布局：页面内容不要卡片、圆角容器、外框、边框、阴影、分隔线、页眉、页脚线；仅菜单下拉与状态面板允许使用 `--color-panel` 浮层背景。
-- 页面只保留消息流、输入框、发送按钮与右上角菜单按钮。菜单、状态面板只在用户主动打开时出现。
+- 单页、一体化布局：页面内容不要卡片、圆角容器、外框、边框、阴影、分隔线、页眉、页脚线；仅菜单下拉、状态面板与设置面板允许使用 `--color-panel` 浮层背景。
+- 页面只保留消息流、输入框、发送按钮与右上角菜单按钮。菜单、状态面板与设置面板只在用户主动打开时出现。
 - 不要品牌标题栏、常驻连接状态文字、状态点、常驻复制链接按钮、空状态、中心指示灯/光环。
-- 除系统通知（“你加入了房间”“XXXX 加入了房间”“XXXX 离开了房间”）以及菜单/状态面板内的功能性文案外，不要任何提示性文案，例如“说点什么吧”“等待对方加入”“对方已加入”“正在连接”等。
-- 右上角菜单包含“分享”和“状态”：分享复制当前页面 URL；状态打开独立组件 `StatusPanel`，小屏为底部抽屉、大屏为居中弹窗，展示连接方式（P2P/中转）、连接状态、在线成员、显示名、房间 ID 与中继服务器地址。菜单与状态浮层使用 `--color-panel`，无边框、无阴影、无分隔线。
+- 除系统通知（“你加入了房间”“XXXX 加入了房间”“XXXX 离开了房间”）以及菜单/状态/设置面板内的功能性文案外，不要任何提示性文案，例如“说点什么吧”“等待对方加入”“对方已加入”“正在连接”等。
+- 右上角菜单包含“分享”“状态”和“设置”：分享复制当前页面 URL；状态打开独立组件 `StatusPanel`，小屏为底部抽屉、大屏为居中弹窗，展示连接方式（P2P/中转）、连接状态、在线成员、显示名、房间 ID 与中继服务器地址；设置打开独立组件 `RoomSettingsPanel`，形态与状态面板一致，提供“阅后即焚”（关闭/阅读后 5 秒/阅读后 10 秒）与“消息数量”（不限制/最后 5 条/最后 10 条）两组单选配置，点击选项后立即生效并同步全房间。菜单、状态与设置浮层使用 `--color-panel`，无边框、无阴影、无分隔线。
 - 系统通知显示在消息流水平居中位置，使用小号弱化文字；不要给系统通知加气泡、边框、图标、背景或分隔线。
 - 消息不要气泡背景、边框、时间戳、头像；只通过左右对齐和文字颜色区分自己和对方。
 - 输入框无边框、无背景、无胶囊容器；发送按钮只保留一个极简箭头图标，不要圆形底色。
@@ -137,7 +138,7 @@ npm run typecheck -w @nihil/ui
 - 占位符 `输入消息` 是输入框的功能性提示，可以保留；不要扩展成提示文案。
 - 颜色只使用 `packages/ui/src/style.css` 中定义的主题 token 或必要的 Tailwind 语义色；不要在组件里硬编码浅色背景。
 - 动画使用 anime.js，保持克制，必须尊重 `prefers-reduced-motion`。不要添加装饰性无限循环动画。
-- 保留必要的无障碍语义：`sr-only` 标签、`aria-label`、`aria-live`、`role="alert"`；菜单按钮与下拉使用 `aria-haspopup`/`aria-expanded`/`role="menu"`，状态面板使用 `role="dialog"`/`aria-modal`/`aria-labelledby`，支持 Escape 关闭。
+- 保留必要的无障碍语义：`sr-only` 标签、`aria-label`、`aria-live`、`role="alert"`；菜单按钮与下拉使用 `aria-haspopup`/`aria-expanded`/`role="menu"`，状态面板与设置面板使用 `role="dialog"`/`aria-modal`/`aria-labelledby`，设置面板配置组使用 `role="radiogroup"`/`aria-labelledby`、选项使用 `role="radio"`/`aria-checked`，支持 Escape 关闭并把焦点还给菜单按钮。
 - 设计需求变化时，先同步更新 `docs/design.md` 和本节规则，再改组件。
 
 ## 7. 隐私与安全规则
@@ -149,7 +150,7 @@ npm run typecheck -w @nihil/ui
 - 不在日志、错误信息或 UI 中输出消息内容、密钥或可识别用户的敏感信息。
 - 房间 ID 必须使用安全随机数生成；当前为 12 字节 Base64URL（16 个字符），通过 URL 查询参数 `room` 传递。
 - 不要使用可预测的房间 ID，不要把房间 ID 改成短数字或自增 ID。
-- 消息在 P2P 与中继路径都先由 `WebCryptoMessageCipher` 做应用层 AES-GCM 端到端加密；WebRTC 额外提供 DTLS。公共 Nostr 中继只看到信令元数据；`/api/relay` 只看到哈希后的房间 ID、随机客户端 ID、4 位显示名、时间戳与密文。
+- 消息与控制消息在 P2P 与中继路径都先由 `WebCryptoMessageCipher` 做应用层 AES-GCM 端到端加密；WebRTC 额外提供 DTLS。控制消息使用独立 AAD `${roomId}\0control`，中继路径以 `c.` 前缀密文负载区分，服务端仍只做不透明转发。公共 Nostr 中继只看到信令元数据；`/api/relay` 只看到哈希后的房间 ID、随机客户端 ID、4 位显示名、时间戳与密文。
 - 无密码时，消息保密性依赖房间链接（房间 ID）不泄露；知道完整链接的人可以解密。不要绕过 `WebCryptoMessageCipher` 或在中继服务端解密。
 - 房间密码通过 `ChatRoom.password` 传递，后续由应用入口的密码门控流程设置；不要把密码写入 URL、日志或本地存储。
 - 当前未配置 TURN；`/api/relay` 只是备用通道，仍依赖部署可用性，不要对外宣称“任何网络环境都能连接”或“完全匿名”。Vercel 与 Upstash 可见客户端 IP 和请求元数据。
@@ -185,10 +186,12 @@ npm run build
 - 两个页面使用同一 URL 可以建立连接，双方显示“XXXX 加入了房间”系统通知，并能双向收发消息。
 - 对方离开后显示“XXXX 离开了房间”系统通知（受连接检测延迟影响可能需数秒）。
 - 刷新后消息清空，显示名保持不变；连续刷新不会产生重复的随机名字加入/离开通知。`sessionStorage` 仅新增会话身份键（随机客户端 ID 与显示名），`localStorage`、`IndexedDB`、Cookie 无新增数据。
-- `GET /api/relay` 健康检查正常；P2P 正常时不应请求 `/api/relay`；阻断 `wss://` 或 P2P 超时后，两个页面自动切换到 `/api/relay` WebSocket，仍能显示加入/离开通知并双向收发消息；WebSocket `message` 帧只含密文。
+- `GET /api/relay` 健康检查正常；P2P 正常时不应请求 `/api/relay`；阻断 `wss://` 或 P2P 超时后，两个页面自动切换到 `/api/relay` WebSocket，仍能显示加入/离开通知并双向收发消息；WebSocket `message` 帧只含密文，房间设置控制消息以 `c.` 前缀的密文负载传输。
 - 控制台没有应用错误（模拟阻断公网信令时，Trystero 自身的网络错误可忽略）。
 - 移动端 390px、320px 宽度无横向滚动；软键盘弹出时页面保持可见，输入区始终吸附在键盘上方。
-- 界面保持全局深色、无卡片、无多余元素/线条/提示；除加入/离开房间的系统通知与菜单/状态浮层内功能性文案外，没有中心指示灯或提示文本；右上角菜单按钮可见，菜单中的分享/状态与状态面板信息正确，复制 URL 可用，小屏抽屉/大屏弹窗切换正常。
+- 界面保持全局深色、无卡片、无多余元素/线条/提示；除加入/离开房间的系统通知与菜单/状态/设置浮层内功能性文案外，没有中心指示灯或提示文本；右上角菜单按钮可见，菜单中的分享/状态/设置与状态面板信息正确，复制 URL 可用，小屏抽屉/大屏弹窗切换正常。
+- 房间设置同步：两个页面使用同一 URL 连接后，任一页面在设置面板中选择阅后即焚或消息数量，另一页面立即同步选中态与消息行为；后加入成员加入后也自动获得当前设置；设置变化会立即裁剪已有消息或重新应用计时；阅后即焚到期消息从双方本端移除，系统通知不参与阅后即焚；关闭阅后即焚后不再计时移除。
+- 设置面板无障碍与交互：`role="dialog"`、`role="radiogroup"`、`role="radio"`、`aria-checked` 语义正确，点击遮罩/关闭按钮/Escape 可关闭，关闭后焦点回到菜单按钮；设置选项无额外说明文案或 Toast。
 - 动画正常结束，`prefers-reduced-motion` 下不依赖动画。
 
 如果引入了自动化测试，需在对应 workspace 中提供测试脚本，并更新 `docs/development.md`。
@@ -196,13 +199,14 @@ npm run build
 ## 10. 禁止事项
 
 - 禁止添加浅色主题或主题切换。
-- 禁止恢复卡片式布局、圆角外框、边框、阴影、分隔线、页眉、状态栏；菜单与状态浮层只允许使用 `--color-panel`，不得加边框或阴影。
-- 禁止重新加入空状态、中心指示灯、状态点、常驻复制按钮、时间戳、消息气泡或除系统通知/菜单与状态面板外的提示文案；分享与状态只能放在右上角菜单内。
+- 禁止恢复卡片式布局、圆角外框、边框、阴影、分隔线、页眉、状态栏；菜单、状态与设置浮层只允许使用 `--color-panel`，不得加边框或阴影。
+- 禁止重新加入空状态、中心指示灯、状态点、常驻复制按钮、常驻设置按钮、时间戳、消息气泡或除系统通知/菜单/状态/设置面板外的提示文案；分享、状态与设置只能放在右上角菜单内。
 - 禁止把系统通知渲染成气泡、卡片、边框或非居中样式。
 - 禁止在 UI 包中直接使用 Trystero 或基础设施实现。
 - 禁止在 domain/application 中引入 Vue 或平台 UI 代码。
 - 禁止在基础设施或应用层拼接中文 UI 文案；错误文案只在 UI 层映射。
 - 禁止把通话、防截屏等平台能力塞进 `ChatTransport` 或 UI 组件。
+- 禁止绕过 `ChatTransport.sendControl` / `onControl` 在 UI 或传输层私自定义另一套房间设置同步协议；禁止在控制消息中明文传输设置或跳过 `WebCryptoMessageCipher`。
 - 禁止添加聊天记录持久化、账号体系、分析埋点；除 `/api/relay` 密文临时中继外，不得引入后端服务或额外数据库。
 - 禁止在 `sessionStorage` 中保存会话身份键之外的数据，禁止使用 localStorage、IndexedDB 或 Cookie 保存身份/聊天信息。
 - 禁止修改端口后不更新文档。

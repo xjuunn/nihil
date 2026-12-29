@@ -2,7 +2,10 @@ import {
   createChatMessage,
   createDefaultDisplayName,
   normalizeMessageText,
+  parseChatControlMessage,
   parseChatPayload,
+  parseRoomSettings,
+  type ChatControlMessage,
   type ChatConnectionInfo,
   type ChatError,
   type ChatErrorCode,
@@ -15,6 +18,7 @@ import {
   type MessageDeliveryStatus,
   type Participant,
   type RoomKind,
+  type RoomSettings,
 } from '@nihil/domain'
 
 export interface ChatState {
@@ -24,6 +28,7 @@ export interface ChatState {
   readonly connection: ChatConnectionInfo
   readonly participants: readonly Participant[]
   readonly messages: readonly ChatMessage[]
+  readonly settings: RoomSettings
   readonly error: ChatError | null
 }
 
@@ -54,8 +59,11 @@ export class ChatSession {
   private started = false
   private joined = false
   private disposed = false
+  private settingsVersion = 0
+  private settingsUpdatedBy: string | undefined
   private readonly announcedParticipantNames = new Set<string>()
   private readonly pendingLeaveTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly expiryTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
   constructor(
     private readonly transport: ChatTransport,
@@ -72,6 +80,7 @@ export class ChatSession {
       connection: { mode: 'p2p' },
       participants: [],
       messages: [],
+      settings: {},
       error: null,
     }
   }
@@ -134,11 +143,26 @@ export class ChatSession {
     }
   }
 
+  async updateSettings(settings: RoomSettings): Promise<boolean> {
+    if (this.disposed) return false
+
+    const parsed = parseRoomSettings(settings)
+    if (!parsed) return false
+    if (settingsEqual(parsed, this.state.settings)) return true
+
+    const version = this.settingsVersion + 1
+    const updatedBy = this.selfParticipantId() ?? this.createId()
+    this.applySettings(parsed, version, updatedBy)
+    await this.sendSettingsControl().catch(() => undefined)
+    return true
+  }
+
   async disconnect(): Promise<void> {
     if (this.disposed) return
     this.disposed = true
     this.joined = false
     this.clearPendingLeaveTimers()
+    this.clearExpiryTimers()
     this.announcedParticipantNames.clear()
     this.listeners.clear()
     await this.transport.leave()
@@ -153,6 +177,10 @@ export class ChatSession {
       if (this.state.messages.some((message) => message.id === parsed.id)) return
 
       this.append(createChatMessage(parsed, 'peer', 'delivered'))
+    },
+    onControl: (message) => {
+      if (this.disposed) return
+      this.handleSettingsUpdate(message)
     },
     onParticipantsChange: (participants) => {
       if (this.disposed) return
@@ -169,7 +197,12 @@ export class ChatSession {
       }
 
       this.syncConnectionInfo()
-      if (this.joined) this.syncParticipantNotifications(next)
+      if (this.joined) {
+        this.syncParticipantNotifications(next)
+        if (this.settingsVersion > 0 && next.some((participant) => !participant.isSelf)) {
+          void this.sendSettingsControl().catch(() => undefined)
+        }
+      }
     },
     onError: (error) => {
       if (this.disposed) return
@@ -184,6 +217,51 @@ export class ChatSession {
       if (this.disposed) return
       this.updateParticipant(participantId, { lastReadMessageId: messageId })
     },
+  }
+
+  private handleSettingsUpdate(message: ChatControlMessage): void {
+    const parsed = parseChatControlMessage(message)
+    if (!parsed || parsed.type !== 'room-settings') return
+    if (!this.shouldAdoptSettings(parsed.version, parsed.updatedBy)) return
+    this.applySettings(parsed.settings, parsed.version, parsed.updatedBy)
+  }
+
+  private shouldAdoptSettings(version: number, updatedBy?: string): boolean {
+    if (version > this.settingsVersion) return true
+    if (version < this.settingsVersion) return false
+    const incoming = updatedBy ?? ''
+    const local = this.settingsUpdatedBy ?? ''
+    return incoming > local
+  }
+
+  private applySettings(settings: RoomSettings, version: number, updatedBy?: string): void {
+    const now = this.now()
+    const burnChanged = this.state.settings.burnAfterReadMs !== settings.burnAfterReadMs
+    const messages = burnChanged
+      ? this.reconcileMessages(now, settings)
+      : this.filterAndLimitMessages([...this.state.messages], now, settings)
+
+    this.settingsVersion = version
+    this.settingsUpdatedBy = updatedBy
+    this.update({ settings, messages })
+    this.syncExpiryTimers(messages, now, burnChanged)
+  }
+
+  private async sendSettingsControl(): Promise<void> {
+    const sendControl = this.transport.sendControl
+    if (!sendControl || this.settingsVersion <= 0) return
+
+    const message: ChatControlMessage = {
+      type: 'room-settings',
+      settings: this.state.settings,
+      version: this.settingsVersion,
+      ...(this.settingsUpdatedBy !== undefined ? { updatedBy: this.settingsUpdatedBy } : {}),
+    }
+    await sendControl.call(this.transport, message)
+  }
+
+  private selfParticipantId(): string | undefined {
+    return this.state.participants.find((participant) => participant.isSelf)?.id
   }
 
   private syncConnectionInfo(): void {
@@ -257,25 +335,114 @@ export class ChatSession {
   }
 
   private append(message: ChatMessage): void {
-    const retention = this.room.policy.retention
     const now = this.now()
-    const expiresAt =
-      retention?.ttlMs !== undefined ? now + retention.ttlMs : message.expiresAt
-    const nextMessage = expiresAt !== undefined ? { ...message, expiresAt } : message
+    const nextMessage = this.applyMessageExpiry(message, now, true, this.state.settings)
+    const messages = this.filterAndLimitMessages(
+      [...this.state.messages, nextMessage],
+      now,
+      this.state.settings,
+    )
 
-    let messages = [...this.state.messages, nextMessage]
+    this.update({ messages })
+    this.syncExpiryTimers(messages, now, false)
+  }
 
-    if (retention?.ttlMs !== undefined) {
-      messages = messages.filter(
-        (item) => item.expiresAt === undefined || item.expiresAt > now,
-      )
+  private reconcileMessages(now: number, settings: RoomSettings): ChatMessage[] {
+    const updated = this.state.messages.map((message) =>
+      this.applyMessageExpiry(message, now, false, settings),
+    )
+    return this.filterAndLimitMessages(updated, now, settings)
+  }
+
+  private applyMessageExpiry(
+    message: ChatMessage,
+    now: number,
+    isNew: boolean,
+    settings: RoomSettings,
+  ): ChatMessage {
+    if (message.kind === 'system') return message
+
+    const burnAfterReadMs = settings.burnAfterReadMs
+    if (burnAfterReadMs !== undefined) {
+      return { ...message, expiresAt: now + burnAfterReadMs }
     }
 
-    if (retention?.maxMessages !== undefined) {
-      const maxMessages = Math.max(0, retention.maxMessages)
-      messages = maxMessages === 0 ? [] : messages.slice(-maxMessages)
+    const ttlMs = this.room.policy.retention?.ttlMs
+    if (ttlMs !== undefined) {
+      return { ...message, expiresAt: (isNew ? now : message.sentAt) + ttlMs }
     }
 
+    if (!isNew && message.expiresAt !== undefined) {
+      return { ...message, expiresAt: undefined }
+    }
+    return message
+  }
+
+  private filterAndLimitMessages(
+    messages: readonly ChatMessage[],
+    now: number,
+    settings: RoomSettings,
+  ): ChatMessage[] {
+    const retention = this.room.policy.retention
+    const filtered = messages.filter(
+      (message) => message.expiresAt === undefined || message.expiresAt > now,
+    )
+    const maxMessages = settings.maxMessages ?? retention?.maxMessages
+    if (maxMessages === undefined) return filtered
+
+    const limit = Math.max(0, maxMessages)
+    return limit === 0 ? [] : filtered.slice(-limit)
+  }
+
+  private syncExpiryTimers(
+    messages: readonly ChatMessage[],
+    now: number,
+    resetAll: boolean,
+  ): void {
+    if (resetAll) this.clearExpiryTimers()
+
+    const activeIds = new Set(messages.map((message) => message.id))
+    for (const [id, timer] of this.expiryTimers) {
+      if (activeIds.has(id)) continue
+      clearTimeout(timer)
+      this.expiryTimers.delete(id)
+    }
+
+    for (const message of messages) {
+      if (message.expiresAt === undefined) {
+        const timer = this.expiryTimers.get(message.id)
+        if (timer !== undefined) {
+          clearTimeout(timer)
+          this.expiryTimers.delete(message.id)
+        }
+        continue
+      }
+      if (this.expiryTimers.has(message.id)) continue
+      this.scheduleExpiry(message, now)
+    }
+  }
+
+  private scheduleExpiry(message: ChatMessage, now: number): void {
+    const expiresAt = message.expiresAt
+    if (expiresAt === undefined) return
+
+    const timer = setTimeout(() => {
+      this.expiryTimers.delete(message.id)
+      if (this.disposed) return
+      this.removeMessage(message.id)
+    }, Math.max(0, expiresAt - now))
+
+    this.expiryTimers.set(message.id, timer)
+  }
+
+  private clearExpiryTimers(): void {
+    for (const timer of this.expiryTimers.values()) clearTimeout(timer)
+    this.expiryTimers.clear()
+  }
+
+  private removeMessage(id: string): void {
+    const messages = this.state.messages.filter((message) => message.id !== id)
+    if (messages.length === this.state.messages.length) return
     this.update({ messages })
   }
 
@@ -309,4 +476,8 @@ export class ChatSession {
     this.state = { ...this.state, ...partial }
     for (const listener of this.listeners) listener(this.state)
   }
+}
+
+function settingsEqual(a: RoomSettings, b: RoomSettings): boolean {
+  return a.burnAfterReadMs === b.burnAfterReadMs && a.maxMessages === b.maxMessages
 }

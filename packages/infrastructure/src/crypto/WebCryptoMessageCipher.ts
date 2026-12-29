@@ -1,5 +1,7 @@
 import {
+  parseChatControlMessage,
   parseChatPayload,
+  type ChatControlMessage,
   type ChatPayload,
   type CipherContext,
   type MessageCipher,
@@ -10,20 +12,46 @@ const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 const IV_LENGTH = 12
 const KEY_INFO = encoder.encode('nihil/chat/aes-gcm/v1')
+const CONTROL_AAD_SUFFIX = '\0control'
 const KEY_CACHE_LIMIT = 32
 
 export class WebCryptoMessageCipher implements MessageCipher {
   private readonly keys = new Map<string, Promise<CryptoKey>>()
 
-  async encrypt(payload: ChatPayload, context: CipherContext): Promise<string> {
+  encrypt(payload: ChatPayload, context: CipherContext): Promise<string> {
+    return this.encryptValue(payload, context, context.roomId)
+  }
+
+  async decrypt(serialized: string, context: CipherContext): Promise<ChatPayload | null> {
+    const value = await this.decryptValue(serialized, context, context.roomId)
+    return value === null ? null : parseChatPayload(value)
+  }
+
+  encryptControl(message: ChatControlMessage, context: CipherContext): Promise<string> {
+    return this.encryptValue(message, context, controlAad(context))
+  }
+
+  async decryptControl(
+    serialized: string,
+    context: CipherContext,
+  ): Promise<ChatControlMessage | null> {
+    const value = await this.decryptValue(serialized, context, controlAad(context))
+    return value === null ? null : parseChatControlMessage(value)
+  }
+
+  private async encryptValue(
+    value: unknown,
+    context: CipherContext,
+    additionalData: string,
+  ): Promise<string> {
     const key = await this.getKey(context)
     const iv = crypto.getRandomValues(new Uint8Array(IV_LENGTH))
-    const plaintext = encoder.encode(JSON.stringify(payload))
+    const plaintext = encoder.encode(JSON.stringify(value))
     const ciphertext = await crypto.subtle.encrypt(
       {
         name: 'AES-GCM',
         iv,
-        additionalData: encoder.encode(context.roomId),
+        additionalData: encoder.encode(additionalData),
       },
       key,
       plaintext,
@@ -32,7 +60,11 @@ export class WebCryptoMessageCipher implements MessageCipher {
     return `${toBase64Url(iv)}.${toBase64Url(new Uint8Array(ciphertext))}`
   }
 
-  async decrypt(serialized: string, context: CipherContext): Promise<ChatPayload | null> {
+  private async decryptValue(
+    serialized: string,
+    context: CipherContext,
+    additionalData: string,
+  ): Promise<unknown> {
     const separator = serialized.indexOf('.')
     if (separator <= 0 || separator === serialized.length - 1) return null
 
@@ -46,12 +78,12 @@ export class WebCryptoMessageCipher implements MessageCipher {
         {
           name: 'AES-GCM',
           iv,
-          additionalData: encoder.encode(context.roomId),
+          additionalData: encoder.encode(additionalData),
         },
         key,
         ciphertext,
       )
-      return parseChatPayload(JSON.parse(decoder.decode(plaintext)) as unknown)
+      return JSON.parse(decoder.decode(plaintext)) as unknown
     } catch {
       return null
     }
@@ -93,4 +125,8 @@ export class WebCryptoMessageCipher implements MessageCipher {
       ['encrypt', 'decrypt'],
     )
   }
+}
+
+function controlAad(context: CipherContext): string {
+  return `${context.roomId}${CONTROL_AAD_SUFFIX}`
 }

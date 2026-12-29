@@ -11,7 +11,7 @@ import { formatChatError } from './errorMessage'
 
 const props = defineProps<{ session: ChatSession }>()
 
-const { state, sendMessage } = useChat(props.session)
+const { state, sendMessage, updateSettings } = useChat(props.session)
 const { height: viewportHeight, style: shellStyle } = useVisualViewport()
 
 const shell = ref<HTMLElement | null>(null)
@@ -86,6 +86,8 @@ onMounted(() => {
         :status="state.status"
         :participants="state.participants"
         :room-id="state.roomId"
+        :settings="state.settings"
+        :update-settings="updateSettings"
       />
 
       <main
