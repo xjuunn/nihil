@@ -1,4 +1,4 @@
-import { createRelayHandler } from '../server/relay'
+import { createRelayHandler } from '../server/relay.js'
 
 const handler = createRelayHandler()
 
