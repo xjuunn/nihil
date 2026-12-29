@@ -16,7 +16,9 @@ const props = defineProps<{
   participants: readonly Participant[]
   roomId: string
   settings: RoomSettings
+  displayName: string
   updateSettings: (settings: RoomSettings) => Promise<boolean>
+  updateDisplayName: (displayName: string) => Promise<boolean>
 }>()
 
 const menuOpen = ref(false)
@@ -234,7 +236,9 @@ onUnmounted(() => {
   <RoomSettingsPanel
     :open="settingsOpen"
     :settings="settings"
+    :display-name="displayName"
     :update-settings="updateSettings"
+    :update-display-name="updateDisplayName"
     @close="closeSettings"
   />
 </template>

@@ -43,5 +43,6 @@ export interface ChatTransport {
   send(payload: ChatPayload): Promise<void>
   leave(): Promise<void>
   sendControl?(message: ChatControlMessage): Promise<void>
+  updateDisplayName?(displayName: string): Promise<void>
   getConnectionInfo?(): ChatConnectionInfo
 }

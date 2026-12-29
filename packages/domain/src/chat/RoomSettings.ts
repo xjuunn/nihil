@@ -13,6 +13,7 @@ export interface RoomSettingsUpdate {
   readonly settings: RoomSettings
   readonly version: number
   readonly updatedBy?: string
+  readonly silent?: boolean
 }
 
 export const DEFAULT_ROOM_SETTINGS: RoomSettings = {}
@@ -42,11 +43,13 @@ export function parseRoomSettingsUpdate(value: unknown): RoomSettingsUpdate | nu
   if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0) return null
 
   const updatedBy = parseUpdatedBy(value.updatedBy)
+  const silent = value.silent === true
 
   return {
     settings,
     version,
     ...(updatedBy !== undefined ? { updatedBy } : {}),
+    ...(silent ? { silent: true } : {}),
   }
 }
 

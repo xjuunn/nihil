@@ -7,7 +7,7 @@ import {
 } from 'trystero'
 import {
   createDefaultDisplayName,
-  MAX_DISPLAY_NAME_LENGTH,
+  normalizeDisplayName,
   parseChatControlMessage,
   type ChatControlMessage,
   type ChatError,
@@ -46,7 +46,7 @@ export interface TrysteroChatTransportOptions {
 }
 
 export class TrysteroChatTransport implements ChatTransport {
-  private readonly configuredDisplayName?: string
+  private configuredDisplayName?: string
   private room: Room | null = null
   private action: MessageAction<WirePayload> | null = null
   private controlAction: MessageAction<ControlWirePayload> | null = null
@@ -147,6 +147,18 @@ export class TrysteroChatTransport implements ChatTransport {
     }
 
     await this.controlAction.send(wire)
+  }
+
+  async updateDisplayName(rawDisplayName: string): Promise<void> {
+    const displayName = normalizeDisplayName(rawDisplayName)
+    if (!displayName) return
+
+    this.configuredDisplayName = displayName
+    if (!this.handlers || !this.selfId) return
+
+    this.displayName = displayName
+    this.syncParticipants()
+    this.sendPresence()
   }
 
   async leave(): Promise<void> {
@@ -313,14 +325,6 @@ function describeRoomError(error: RoomError): ChatError {
     default:
       return { code: 'unknown' }
   }
-}
-
-function normalizeDisplayName(value: unknown): string | null {
-  if (typeof value !== 'string') return null
-
-  const displayName = value.trim()
-  if (!displayName || displayName.length > MAX_DISPLAY_NAME_LENGTH) return null
-  return displayName
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

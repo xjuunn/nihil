@@ -1,9 +1,17 @@
 <script setup lang="ts">
 import { animate } from 'animejs'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ChatMessage as ChatMessageModel } from '@nihil/domain'
 
-const props = defineProps<{ message: ChatMessageModel }>()
+const props = withDefaults(
+  defineProps<{
+    message: ChatMessageModel
+    leaving?: boolean
+  }>(),
+  { leaving: false },
+)
+
+const emit = defineEmits<{ exitComplete: [] }>()
 
 const root = ref<HTMLElement | null>(null)
 const isSelf = props.message.author === 'self'
@@ -15,21 +23,96 @@ const receipt = computed<'sent' | 'read' | null>(() => {
   return null
 })
 
+let enterAnimation: ReturnType<typeof animate> | null = null
+let exitAnimation: ReturnType<typeof animate> | null = null
+let exitCompleteEmitted = false
+
+function prefersReducedMotion(): boolean {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+function completeExit(): void {
+  if (exitCompleteEmitted) return
+  exitCompleteEmitted = true
+  emit('exitComplete')
+}
+
+function playExit(element: HTMLElement): void {
+  if (exitAnimation) return
+  if (prefersReducedMotion()) {
+    completeExit()
+    return
+  }
+
+  enterAnimation?.cancel()
+  enterAnimation = null
+
+  const currentHeight = element.getBoundingClientRect().height
+  const currentOpacity = Number(window.getComputedStyle(element).opacity)
+  const parent = element.parentElement
+  const gap = parent ? Number.parseFloat(window.getComputedStyle(parent).rowGap) || 0 : 0
+  const collapseGap = gap > 0 && element.nextElementSibling !== null
+
+  element.style.height = `${currentHeight}px`
+  element.style.overflow = 'hidden'
+  element.style.pointerEvents = 'none'
+
+  exitAnimation = animate(element, {
+    opacity: [Number.isFinite(currentOpacity) ? currentOpacity : 1, 0],
+    height: [currentHeight, 0],
+    translateY: [0, -4],
+    ...(collapseGap ? { marginBottom: [0, -gap] } : {}),
+    duration: 220,
+    ease: 'outQuad',
+    onComplete: () => {
+      exitAnimation = null
+      completeExit()
+    },
+  })
+}
+
+watch(
+  () => props.leaving,
+  (leaving) => {
+    if (!leaving) return
+    const element = root.value
+    if (!element) return
+    playExit(element)
+  },
+)
+
 onMounted(() => {
   const element = root.value
   if (!element) return
 
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  if (prefersReducedMotion()) {
     element.style.opacity = '1'
+    if (props.leaving) completeExit()
     return
   }
 
-  animate(element, {
+  if (props.leaving) {
+    element.style.opacity = '1'
+    playExit(element)
+    return
+  }
+
+  enterAnimation = animate(element, {
     opacity: [0, 1],
     translateY: [8, 0],
     duration: 380,
     ease: 'outExpo',
+    onComplete: () => {
+      enterAnimation = null
+    },
   })
+})
+
+onBeforeUnmount(() => {
+  enterAnimation?.cancel()
+  enterAnimation = null
+  exitAnimation?.cancel()
+  exitAnimation = null
 })
 </script>
 

@@ -7,6 +7,7 @@ import {
   RelayChatTransport,
   resolveRoomIdFromUrl,
   TrysteroChatTransport,
+  updateSessionIdentityDisplayName,
   WebCryptoMessageCipher,
 } from '@nihil/infrastructure'
 import { ChatPage } from '@nihil/ui'
@@ -21,7 +22,11 @@ const transport = new FallbackChatTransport(
     displayName: identity.displayName,
   }),
 )
-const session = new ChatSession(transport, room)
+const session = new ChatSession(transport, room, {
+  persistDisplayName: (displayName) => {
+    updateSessionIdentityDisplayName(identity, displayName)
+  },
+})
 </script>
 
 <template>

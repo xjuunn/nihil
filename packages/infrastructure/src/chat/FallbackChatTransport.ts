@@ -116,6 +116,13 @@ export class FallbackChatTransport implements ChatTransport {
     }
   }
 
+  async updateDisplayName(displayName: string): Promise<void> {
+    await Promise.allSettled([
+      this.primary.updateDisplayName?.(displayName),
+      this.relay.updateDisplayName(displayName),
+    ])
+  }
+
   getConnectionInfo(): ChatConnectionInfo {
     if (this.active === 'relay') {
       return { mode: 'relay', relayUrl: this.relay.getEndpoint() }

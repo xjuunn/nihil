@@ -1,4 +1,4 @@
-import { createDefaultDisplayName, MAX_DISPLAY_NAME_LENGTH } from '@nihil/domain'
+import { createDefaultDisplayName, normalizeDisplayName } from '@nihil/domain'
 
 export interface SessionIdentity {
   readonly clientId: string
@@ -22,6 +22,20 @@ export function loadOrCreateSessionIdentity(storage?: Storage | null): SessionId
   return identity
 }
 
+export function updateSessionIdentityDisplayName(
+  identity: SessionIdentity,
+  displayName: string,
+  storage?: Storage | null,
+): SessionIdentity | null {
+  const normalized = normalizeDisplayName(displayName)
+  if (!normalized) return null
+
+  const target = storage === undefined ? getSessionStorage() : storage
+  const next: SessionIdentity = { clientId: identity.clientId, displayName: normalized }
+  writeSessionIdentity(target, next)
+  return next
+}
+
 function getSessionStorage(): Storage | null {
   try {
     return window.sessionStorage
@@ -41,9 +55,8 @@ function readSessionIdentity(storage: Storage | null): SessionIdentity | null {
     if (!isRecord(value)) return null
 
     const clientId = typeof value.clientId === 'string' ? value.clientId : ''
-    const displayName = typeof value.displayName === 'string' ? value.displayName.trim() : ''
-    if (!CLIENT_ID_PATTERN.test(clientId)) return null
-    if (!displayName || displayName.length > MAX_DISPLAY_NAME_LENGTH) return null
+    const displayName = normalizeDisplayName(value.displayName)
+    if (!CLIENT_ID_PATTERN.test(clientId) || !displayName) return null
 
     return { clientId, displayName }
   } catch {

@@ -71,6 +71,7 @@ npm install
 - 颜色使用 `@theme` 中定义的 token（`--color-canvas`、`--color-ink`、`--color-muted`），不要硬编码浅色背景。
 - 所有元素的显示与隐藏都必须使用 `animejs` 的 `animate` 驱动进入/退出动画（含顶部 `<nav>`、输入区、消息、错误文本、菜单下拉、状态/设置面板与遮罩）；退出动画结束后再移除节点，禁止瞬间切换或仅用 CSS `transition` / `@keyframes` 替代。
 - 微动效应轻盈灵动但不过分强烈，接近 iOS 的短促顺滑反馈：小位移、轻缩放、ease-out 曲线，常规元素入场约 `220–380ms`、退场约 `140–220ms`（页面整体入场除外）；避免大幅弹跳、旋转、闪烁或夸张形变。
+- 消息消失时（阅后即焚到期、`maxMessages` 裁剪或设置变化裁剪），先保留即将消失的消息节点，由 `ChatMessage` 播放退场动画（透明度 `1 → 0`、高度从实测值折叠到 `0`、轻微上移约 `4px`，约 `220ms`、`outQuad`，存在后续兄弟节点时用负 `marginBottom` 抵消列表 `row-gap`），动画完成后由父组件移除节点；`prefers-reduced-motion` 下直接移除。
 - 必须检查 `prefers-reduced-motion`；在该模式下跳过动画，直接显示最终状态且功能不依赖动画回调。不要添加装饰性循环动画。
 - 界面规则以 `docs/design.md` 为准，属于强约束。
 
@@ -84,10 +85,11 @@ npm install
 - 错误：domain 的 `ChatErrorCode`；UI 文案只在 `packages/ui/src/chat/errorMessage.ts` 映射。
 - 加密：domain 的 `MessageCipher` 端口；`WebCryptoMessageCipher` 已实现 AES-GCM + HKDF-SHA256（普通消息 AAD 为 `roomId`，控制消息 AAD 为 `${roomId}\0control`），由 `apps/*` 组合根同时注入 P2P 与中继传输。
 - P2P/中继降级：`FallbackChatTransport` 组合 `TrysteroChatTransport` 与 `RelayChatTransport`；`/api/relay` 的 WebSocket 运行时与 Redis/内存 broker 在 `apps/web/server/relay.ts`。
-- 保留策略与房间设置：`RoomSettings`（阅后即焚 5/10 秒、消息数量 5/10 条）与 `read-receipt` 已读回执通过 `ChatTransport.sendControl` / `onControl` 的加密控制通道传输；设置由 `ChatSession.updateSettings()` / `onControl` 按 `version` + `updatedBy` 收敛；`ChatSession.append()` 与设置更新统一处理消息过期定时器与 `maxMessages` 裁剪；阅后即焚仅在已读后计时——对方消息需由 UI 的 `useReadReceipts` 在页面可见、窗口聚焦且消息实际进入可视范围后调用 `markMessagesRead()` 标记已读并回执，己方消息收到回执后才已读，后台/失焦/不可见消息不设置 `expiresAt`；发送方消息以单/双对钩展示发送/已读状态；`RoomPolicy.retention` 保留为静态兼容策略。
+- 保留策略与房间设置：`RoomSettings`（阅后即焚 5/10 秒、消息数量 5/10 条）与 `read-receipt` 已读回执通过 `ChatTransport.sendControl` / `onControl` 的加密控制通道传输；设置由 `ChatSession.updateSettings()` / `onControl` 按 `version` + `updatedBy` 收敛；控制消息可携带 `silent: true` 表示仅同步设置状态，用户主动调整设置时本地与对端按实际变化字段追加设置变更系统通知，参与者变化触发同步时使用 `silent: true` 不追加通知；`ChatSession.append()` 与设置更新统一处理消息过期定时器与 `maxMessages` 裁剪；阅后即焚仅在已读后计时——对方消息需由 UI 的 `useReadReceipts` 在页面可见、窗口聚焦且消息实际进入可视范围后调用 `markMessagesRead()` 标记已读并回执，己方消息收到回执后才已读，后台/失焦/不可见消息不设置 `expiresAt`；发送方消息以单/双对钩展示发送/已读状态；`RoomPolicy.retention` 保留为静态兼容策略。
+- 显示名与改名通知：显示名由组合根从 `sessionStorage` 的会话身份键加载（默认 4 位随机字符），用户在设置面板修改后经 `normalizeDisplayName` 校验（去首尾空白、非空、最长 64 字符）写回同一身份键（`clientId` 不变），通过 `ChatSession.updateDisplayName()` 与 `ChatTransport.updateDisplayName()` 同步到传输层（P2P 重新广播 `presence`，中继发送 `rename` 帧）；本端追加“你已将名字改为 XXXX”系统通知，对端按 participant id 识别已宣布成员改名并追加“旧名字 改名为 新名字”，不产生误报的加入/离开通知。
 - 通话、防截屏/录屏：后续新增独立端口，不要扩展 `ChatTransport`。
 
-当前已实现文本消息、发送/已读回执（单/双对钩）、系统通知、房间设置同步（阅后即焚与消息数量）、应用层端到端加密、P2P/中继自动降级；其他字段是扩展点，不代表功能已经完成。实现任何一项功能时，同步更新 `docs/architecture.md`、`docs/design.md`、`AGENTS.md` 与用户向说明（如涉及）。
+当前已实现文本消息、发送/已读回执（单/双对钩）、系统通知（加入/离开、显示名与房间设置变更）、设置中修改并持久化显示名、房间设置同步（阅后即焚与消息数量）、消息消失渐变动画、应用层端到端加密、P2P/中继自动降级；其他字段是扩展点，不代表功能已经完成。实现任何一项功能时，同步更新 `docs/architecture.md`、`docs/design.md`、`AGENTS.md` 与用户向说明（如涉及）。
 
 ## 8. 新增 workspace 的步骤
 
@@ -128,14 +130,16 @@ npm run build
 7. 界面符合 `docs/design.md`：全局深色、一体化、无卡片、无多余元素/线条/提示。
 8. 打开房间后只有居中的“已就绪”系统通知，顶部 `<nav>` 菜单区、输入框与发送按钮隐藏，没有中心指示灯、空状态或“说点什么吧”等文案。
 9. 房间内存在其他参与者时顶部 `<nav>` 区域与右侧菜单按钮可见，菜单按钮不与消息文字重叠；点击后菜单包含“分享”“状态”和“设置”，分享复制当前 URL，状态打开状态面板；状态面板在小屏为底部抽屉、大屏为居中弹窗，显示连接方式、连接状态、在线成员、显示名、房间 ID 与中继地址；Escape/遮罩/关闭按钮可关闭。
-10. 设置面板在小屏为底部抽屉、大屏为居中弹窗；包含“阅后即焚”（关闭/阅读后 5 秒/阅读后 10 秒）与“消息数量”（不限制/最后 5 条/最后 10 条）两组单选，选中态清晰，无边框/阴影/分隔线/额外提示文案；`role="dialog"`、`role="radiogroup"`、`role="radio"`、`aria-checked` 语义正确；Escape/遮罩/关闭按钮可关闭且焦点回到菜单按钮。
-11. 两个页面使用同一 URL 连接后，任一页面切换阅后即焚或消息数量，另一页面立即同步选中态与行为；新成员在设置生效后加入，也自动同步当前设置；版本冲突按 `version` + `updatedBy` 收敛。
+10. 设置面板在小屏为底部抽屉、大屏为居中弹窗；包含“我的名字”表单（输入框回显当前显示名，默认 4 位随机字符，`maxlength=64`，输入框字号不小于 16px；未修改/空值/纯空白/超长时保存禁用；点击保存或按 Enter 提交，IME 组合期间不提交；保存后无 Toast、输入框保留规范化后的新名字）以及“阅后即焚”（关闭/阅读后 5 秒/阅读后 10 秒）与“消息数量”（不限制/最后 5 条/最后 10 条）两组单选，选中态清晰，无边框/阴影/分隔线/额外提示文案；`role="dialog"`、`role="radiogroup"`、`role="radio"`、`aria-checked` 语义正确；Escape/遮罩/关闭按钮可关闭且焦点回到菜单按钮；320px 宽度下无横向溢出。
+11. 两个页面使用同一 URL 连接后，任一页面切换阅后即焚或消息数量，另一页面立即同步选中态与行为，本地与对端各追加对应设置变更系统通知（开启/调整/关闭阅后即焚与设置/调整/取消消息数量文案正确，仅字段实际变化时各追加一条）；新成员在设置生效后加入，也自动同步当前设置且不产生设置变更通知；版本冲突按 `version` + `updatedBy` 收敛。
+12. 设置中修改自己的名字：`sessionStorage` 仅保留既有会话身份键 `nihil:session-identity:v1` 且 `clientId` 不变，无 localStorage/IndexedDB/Cookie；刷新后名字保留，状态面板显示新名字，新消息 `sender.displayName` 使用新名字；本端追加“你已将名字改为 XXXX”系统通知，对端（P2P 与中继路径）追加“旧名字 改名为 新名字”系统通知且不出现误报的加入/离开通知，对端离开时显示新名字离开通知。
 12. 发送方消息状态对钩：A 发送文本消息成功后，消息后立即显示低对比单对钩（`aria-label="已发送"`）；B 页面处于前台可见、窗口聚焦且消息进入消息区可视范围后，A 的消息变为双对钩（`aria-label="已读"`）；系统通知与对方消息不显示对钩；`sending` / `failed` 不显示对钩。
 13. 后台/失焦不误判已读：B 标签页在后台或手机浏览器切到后台（`document.visibilityState === 'hidden'`、`document.hasFocus() === false`）时，A 发送消息后 B 可收到消息但 A 保持单对钩，不发送回执；切回 B 标签页并看到消息后才变为双对钩。窗口失焦、消息不在可视区域或脚本暂停时同样不应标记已读。
 14. 阅后即焚从已读后计时：开启阅后即焚（5 秒或 10 秒）后，若 B 在后台、失焦、暂停脚本或暂时断网，A 发送消息等待超过焚毁时长仍保持单对钩且不消失，B 本端也不开始计时；B 回到前台并实际看到消息后，A 变为双对钩，随后双方各自从已读时刻起计时并在到期后自动消失；系统通知同样仅在页面活跃且可见时本地标记已读，开启阅后即焚后在已读计时到期后隐藏（后台或不可见时不提前计时、不显示对钩、不发送回执）；关闭后已有消息不再计时消失；设置变化时已读消息立即按新配置重排计时，未读消息（含后台收到的对方消息、系统通知与未读己方消息）不启动计时。
 15. 点击发送按钮（鼠标与触摸）均可发送消息，发送后 `document.activeElement` 仍为输入框 `#chat-message`，移动端软键盘不收起；Enter 发送与 Shift+Enter 换行正常。
 16. 设置“最后 5 条”或“最后 10 条”后，已有消息立即裁剪，新消息仅保留最近 N 条；切换回“不限制”后新消息不再裁剪。
 17. 元素显示与隐藏（顶部 `<nav>`、输入区、消息、错误文本、菜单下拉、状态/设置面板与遮罩）均通过 anime.js 进入/退出动画完成，退出完成后才移除节点；顶部 `<nav>` 与输入区为高度折叠 + 淡入淡出 + 轻位移，主消息区内边距同步过渡；动效轻盈克制、类似 iOS，无强烈弹跳/旋转/闪烁；`prefers-reduced-motion` 下直接显示最终状态且功能正常。
+18. 消息消失动画：阅后即焚到期、“最后 5/10 条”裁剪或设置变化裁剪使消息从状态移除时，先保留节点播放 anime.js 退场动画（透明度 `1 → 0`、高度从实测值折叠到 `0`、轻微上移约 `4px`，约 `220ms`、`outQuad`，存在后续兄弟节点时用负 `marginBottom` 抵消列表 `row-gap`），动画完成后才从 DOM 移除；`prefers-reduced-motion` 下直接移除节点。
 18. 错误状态只显示一行小号错误文字，不出现卡片或边框。
 19. `GET http://localhost:3003/api/relay` 返回 `{"ok":true,"store":"memory"}`；`POST /api/relay` 返回 426。P2P 正常连接时，Network 中不应出现 `/api/relay` 请求；只有 P2P 失败或 5000ms 宽限后仍无对端时才建立 `/api/relay` WebSocket。
 20. 阻断外部 `wss://`（不要阻断 localhost）后，两个页面在数秒内自动切换到 `/api/relay` WebSocket，仍显示加入/离开通知并可双向收发消息；抓包确认 WebSocket `message` 帧的 `payload` 是密文而不是聊天明文，且没有周期性 HTTP 轮询；房间设置与已读回执控制消息均以 `c.` 前缀密文负载传输。
@@ -176,8 +180,8 @@ REDIS_URL=rediss://...
 - 在 Vercel 项目的 Environment Variables 中为 Production 与 Preview 配置 `REDIS_URL`；修改后重新部署。
 - 生产/预览环境未配置 `REDIS_URL` 时，`/api/relay` 返回 503；P2P 仍可工作，但无法降级。
 - 健康检查：`GET https://<domain>/api/relay`，正常返回 `{"ok":true,"store":"redis"}`。
-- 客户端协议：WebSocket 连接 `wss://<domain>/api/relay`，发送 `join` / `message` / `heartbeat` / `leave` 帧，接收 `presence` / `message` / `error` 帧；房间设置等控制消息复用 `message` 帧，`payload` 为 `c.` 前缀的密文字符串，服务端保持不透明转发，无需修改服务端协议；`POST /api/relay` 返回 426；`GET` 为健康检查；支持 CORS `*`。
-- 中继只临时保存哈希后的房间 ID、随机客户端 ID、4 位显示名、时间戳与在线状态；密文仅通过 Redis Pub/Sub 实时转发，不保存聊天历史。客户端使用 `sessionStorage` 中同一会话的客户端 ID 与显示名，刷新后同一客户端 ID 直接覆盖旧记录，避免中继残留重复成员。
+- 客户端协议：WebSocket 连接 `wss://<domain>/api/relay`，发送 `join` / `rename` / `message` / `heartbeat` / `leave` 帧，接收 `presence` / `message` / `error` 帧；`rename` 用于用户修改显示名后更新连接记录并广播 `presence`；房间设置等控制消息复用 `message` 帧，`payload` 为 `c.` 前缀的密文字符串，服务端保持不透明转发，无需修改服务端协议；`POST /api/relay` 返回 426；`GET` 为健康检查；支持 CORS `*`。
+- 中继只临时保存哈希后的房间 ID、随机客户端 ID、显示名（默认 4 位，可在设置中自定义）、时间戳与在线状态；密文仅通过 Redis Pub/Sub 实时转发，不保存聊天历史。客户端使用 `sessionStorage` 中同一会话的客户端 ID 与显示名，刷新后同一客户端 ID 直接覆盖旧记录，避免中继残留重复成员。
 - `/api/relay` 是公开 WebSocket 端点，没有账号体系；Vercel 与 Upstash 可见客户端 IP 与请求元数据。不要对外宣称“完全匿名”或“任何网络环境都能连接”。
 - 生产环境必须使用 HTTPS（Web Crypto、WebRTC 与 WSS 需要安全上下文）。
 

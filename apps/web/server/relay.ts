@@ -39,6 +39,7 @@ type ClientFrame =
       readonly displayName: string
     }
   | { readonly type: 'message'; readonly payload: string }
+  | { readonly type: 'rename'; readonly displayName: string }
   | { readonly type: 'heartbeat' }
   | { readonly type: 'leave' }
 
@@ -446,6 +447,7 @@ function handleSocket(ws: WebSocket, broker: RelayBroker): void {
   let joined = false
   let cleaned = false
   let room: string | null = null
+  let joinedClientId: string | null = null
   let unsubscribe: (() => Promise<void>) | null = null
 
   const send = (frame: ServerFrame): void => {
@@ -468,6 +470,7 @@ function handleSocket(ws: WebSocket, broker: RelayBroker): void {
       // Best-effort cleanup.
     }
     joined = false
+    joinedClientId = null
     unsubscribe = null
   }
 
@@ -488,6 +491,7 @@ function handleSocket(ws: WebSocket, broker: RelayBroker): void {
       }
 
       room = roomId
+      joinedClientId = clientId
       try {
         unsubscribe = await broker.subscribe(room, (event) => {
           if (event.type === 'presence') {
@@ -518,6 +522,20 @@ function handleSocket(ws: WebSocket, broker: RelayBroker): void {
       if (!payload) return
       try {
         await broker.send(room, connectionId, payload)
+      } catch {
+        send({ type: 'error', code: 'relay-failed' })
+      }
+      return
+    }
+
+    if (frame.type === 'rename') {
+      const displayName = validateDisplayName(frame.displayName)
+      if (!displayName || !joinedClientId) {
+        send({ type: 'error', code: 'invalid-request' })
+        return
+      }
+      try {
+        await broker.join(room, connectionId, joinedClientId, displayName)
       } catch {
         send({ type: 'error', code: 'relay-failed' })
       }
@@ -711,6 +729,11 @@ function parseClientFrame(data: RawData): ClientFrame | null {
     if (parsed.type === 'message') {
       if (typeof parsed.payload !== 'string') return null
       return { type: 'message', payload: parsed.payload }
+    }
+
+    if (parsed.type === 'rename') {
+      if (typeof parsed.displayName !== 'string') return null
+      return { type: 'rename', displayName: parsed.displayName }
     }
 
     if (parsed.type === 'heartbeat') return { type: 'heartbeat' }

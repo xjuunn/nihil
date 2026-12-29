@@ -2,6 +2,7 @@
 import { animate } from 'animejs'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { ChatSession } from '@nihil/application'
+import type { ChatMessage as ChatMessageModel } from '@nihil/domain'
 import ChatComposer from './components/ChatComposer.vue'
 import ChatMenu from './components/ChatMenu.vue'
 import ChatMessage from './components/ChatMessage.vue'
@@ -13,11 +14,15 @@ import { formatChatError } from './errorMessage'
 
 const props = defineProps<{ session: ChatSession }>()
 
-const { state, sendMessage, updateSettings, markMessagesRead } = useChat(props.session)
+const { state, sendMessage, updateSettings, updateDisplayName, markMessagesRead } = useChat(
+  props.session,
+)
 const { height: viewportHeight, style: shellStyle } = useVisualViewport()
 
 const shell = ref<HTMLElement | null>(null)
 const scroller = ref<HTMLElement | null>(null)
+const renderedMessages = ref<ChatMessageModel[]>([])
+const leavingMessageIds = ref<Set<string>>(new Set())
 
 useReadReceipts(scroller, () => state.value.messages, markMessagesRead)
 useContentProtection()
@@ -25,6 +30,10 @@ useContentProtection()
 const canSend = computed(() => state.value.status === 'connected')
 const hasOtherParticipants = computed(() =>
   state.value.participants.some((participant) => !participant.isSelf),
+)
+const selfDisplayName = computed(
+  () =>
+    state.value.participants.find((participant) => participant.isSelf)?.displayName?.trim() || '',
 )
 const errorMessage = computed(() =>
   state.value.status === 'error' && state.value.error
@@ -53,6 +62,45 @@ function scrollToBottom(smooth = true) {
     top: element.scrollHeight,
     behavior: smooth ? 'smooth' : 'auto',
   })
+}
+
+function syncRenderedMessages(messages: readonly ChatMessageModel[]): void {
+  const currentById = new Map(messages.map((message) => [message.id, message]))
+  const merged: ChatMessageModel[] = []
+  const mergedIds = new Set<string>()
+  const nextLeaving = new Set<string>()
+
+  for (const rendered of renderedMessages.value) {
+    const current = currentById.get(rendered.id)
+    if (current) {
+      merged.push(current)
+      mergedIds.add(current.id)
+      continue
+    }
+    merged.push(rendered)
+    mergedIds.add(rendered.id)
+    nextLeaving.add(rendered.id)
+  }
+
+  for (const message of messages) {
+    if (mergedIds.has(message.id)) continue
+    merged.push(message)
+    mergedIds.add(message.id)
+  }
+
+  renderedMessages.value = merged
+  const leavingChanged =
+    nextLeaving.size !== leavingMessageIds.value.size ||
+    [...nextLeaving].some((id) => !leavingMessageIds.value.has(id))
+  if (leavingChanged) leavingMessageIds.value = nextLeaving
+}
+
+function handleMessageExit(messageId: string): void {
+  renderedMessages.value = renderedMessages.value.filter((message) => message.id !== messageId)
+  if (!leavingMessageIds.value.has(messageId)) return
+  const next = new Set(leavingMessageIds.value)
+  next.delete(messageId)
+  leavingMessageIds.value = next
 }
 
 function cancelPresenceAnimation(element: Element): void {
@@ -242,6 +290,12 @@ watch(
 )
 
 watch(
+  () => state.value.messages,
+  (messages) => syncRenderedMessages(messages),
+  { immediate: true },
+)
+
+watch(
   () => state.value.messages.length,
   async () => {
     await nextTick()
@@ -312,7 +366,9 @@ onUnmounted(() => {
               :participants="state.participants"
               :room-id="state.roomId"
               :settings="state.settings"
+              :display-name="selfDisplayName"
               :update-settings="updateSettings"
+              :update-display-name="updateDisplayName"
             />
           </div>
         </nav>
@@ -329,13 +385,19 @@ onUnmounted(() => {
         aria-label="聊天记录"
       >
         <ol
-          v-if="state.messages.length"
+          v-if="renderedMessages.length"
           class="mt-auto flex flex-col gap-2.5 pb-2"
           aria-live="polite"
           aria-relevant="additions"
           aria-label="消息列表"
         >
-          <ChatMessage v-for="message in state.messages" :key="message.id" :message="message" />
+          <ChatMessage
+            v-for="message in renderedMessages"
+            :key="message.id"
+            :message="message"
+            :leaving="leavingMessageIds.has(message.id)"
+            @exit-complete="handleMessageExit(message.id)"
+          />
         </ol>
       </main>
 

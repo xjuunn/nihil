@@ -1,6 +1,7 @@
 import {
   createChatMessage,
   createDefaultDisplayName,
+  normalizeDisplayName,
   normalizeMessageText,
   parseChatControlMessage,
   parseChatPayload,
@@ -36,6 +37,7 @@ export interface ChatSessionOptions {
   readonly createId?: () => string
   readonly now?: () => number
   readonly leaveGraceMs?: number
+  readonly persistDisplayName?: (displayName: string) => void
 }
 
 type ChatStateListener = (state: ChatState) => void
@@ -56,12 +58,14 @@ export class ChatSession {
   private readonly createId: () => string
   private readonly now: () => number
   private readonly leaveGraceMs: number
+  private readonly persistDisplayName?: (displayName: string) => void
   private started = false
   private joined = false
   private disposed = false
   private settingsVersion = 0
   private settingsUpdatedBy: string | undefined
   private readonly announcedParticipantNames = new Set<string>()
+  private readonly knownPeerNames = new Map<string, string>()
   private readonly pendingLeaveRollbacks = new Map<
     string,
     { timer: ReturnType<typeof setTimeout>; messageId: string }
@@ -76,6 +80,7 @@ export class ChatSession {
     this.createId = options.createId ?? (() => crypto.randomUUID())
     this.now = options.now ?? (() => Date.now())
     this.leaveGraceMs = options.leaveGraceMs ?? DEFAULT_LEAVE_GRACE_MS
+    this.persistDisplayName = options.persistDisplayName
     this.state = {
       status: 'connecting',
       roomId: room.id,
@@ -130,7 +135,14 @@ export class ChatSession {
       kind: 'text',
       text,
       sentAt: this.now(),
-      ...(self ? { sender: { id: self.id } } : {}),
+      ...(self
+        ? {
+            sender: {
+              id: self.id,
+              ...(self.displayName ? { displayName: self.displayName } : {}),
+            },
+          }
+        : {}),
     }
 
     this.append(createChatMessage(payload, 'self', 'sending'))
@@ -196,8 +208,28 @@ export class ChatSession {
 
     const version = this.settingsVersion + 1
     const updatedBy = this.selfParticipantId() ?? this.createId()
-    this.applySettings(parsed, version, updatedBy)
+    this.applySettings(parsed, version, updatedBy, { announce: true })
     await this.sendSettingsControl().catch(() => undefined)
+    return true
+  }
+
+  async updateDisplayName(rawDisplayName: string): Promise<boolean> {
+    if (this.disposed) return false
+
+    const displayName = normalizeDisplayName(rawDisplayName)
+    if (!displayName) return false
+
+    const self = this.state.participants.find((participant) => participant.isSelf)
+    if (self?.displayName === displayName) return true
+
+    this.persistDisplayName?.(displayName)
+    if (self) this.updateParticipant(self.id, { displayName })
+    this.appendSystemMessage(self ? `你已将名字改为 ${displayName}` : `显示名已修改为 ${displayName}`)
+
+    const updateTransportDisplayName = this.transport.updateDisplayName
+    if (this.joined && updateTransportDisplayName) {
+      await updateTransportDisplayName.call(this.transport, displayName).catch(() => undefined)
+    }
     return true
   }
 
@@ -208,6 +240,7 @@ export class ChatSession {
     this.clearPendingLeaveRollbacks()
     this.clearExpiryTimers()
     this.announcedParticipantNames.clear()
+    this.knownPeerNames.clear()
     this.listeners.clear()
     await this.transport.leave()
   }
@@ -244,7 +277,7 @@ export class ChatSession {
       if (this.joined) {
         this.syncParticipantNotifications(next)
         if (this.settingsVersion > 0 && next.some((participant) => !participant.isSelf)) {
-          void this.sendSettingsControl().catch(() => undefined)
+          void this.sendSettingsControl({ silent: true }).catch(() => undefined)
         }
       }
     },
@@ -269,7 +302,9 @@ export class ChatSession {
 
     if (parsed.type === 'room-settings') {
       if (!this.shouldAdoptSettings(parsed.version, parsed.updatedBy)) return
-      this.applySettings(parsed.settings, parsed.version, parsed.updatedBy)
+      this.applySettings(parsed.settings, parsed.version, parsed.updatedBy, {
+        announce: !parsed.silent,
+      })
       return
     }
 
@@ -323,9 +358,15 @@ export class ChatSession {
     return incoming > local
   }
 
-  private applySettings(settings: RoomSettings, version: number, updatedBy?: string): void {
+  private applySettings(
+    settings: RoomSettings,
+    version: number,
+    updatedBy?: string,
+    options: { announce?: boolean } = {},
+  ): void {
     const now = this.now()
-    const burnChanged = this.state.settings.burnAfterReadMs !== settings.burnAfterReadMs
+    const previousSettings = this.state.settings
+    const burnChanged = previousSettings.burnAfterReadMs !== settings.burnAfterReadMs
     const messages = burnChanged
       ? this.reconcileMessages(now, settings)
       : this.filterAndLimitMessages([...this.state.messages], now, settings)
@@ -334,9 +375,15 @@ export class ChatSession {
     this.settingsUpdatedBy = updatedBy
     this.update({ settings, messages })
     this.syncExpiryTimers(messages, now, burnChanged)
+
+    if (options.announce) {
+      for (const notice of describeSettingsChange(previousSettings, settings)) {
+        this.appendSystemMessage(notice)
+      }
+    }
   }
 
-  private async sendSettingsControl(): Promise<void> {
+  private async sendSettingsControl(options: { silent?: boolean } = {}): Promise<void> {
     const sendControl = this.transport.sendControl
     if (!sendControl || this.settingsVersion <= 0) return
 
@@ -345,6 +392,7 @@ export class ChatSession {
       settings: this.state.settings,
       version: this.settingsVersion,
       ...(this.settingsUpdatedBy !== undefined ? { updatedBy: this.settingsUpdatedBy } : {}),
+      ...(options.silent ? { silent: true } : {}),
     }
     await sendControl.call(this.transport, message)
   }
@@ -379,11 +427,33 @@ export class ChatSession {
   }
 
   private syncParticipantNotifications(participants: readonly Participant[]): void {
+    const currentPeers = new Map<string, string>()
     const currentNames = new Set<string>()
     for (const participant of participants) {
       if (participant.isSelf) continue
-      currentNames.add(this.participantName(participant))
+      const name = this.participantName(participant)
+      currentPeers.set(participant.id, name)
+      currentNames.add(name)
     }
+
+    for (const [id, name] of currentPeers) {
+      const previousName = this.knownPeerNames.get(id)
+      if (!previousName || previousName === name) continue
+
+      if (this.announcedParticipantNames.delete(previousName)) {
+        this.announcedParticipantNames.add(name)
+      }
+      const pending = this.pendingLeaveRollbacks.get(previousName)
+      if (pending) {
+        clearTimeout(pending.timer)
+        this.pendingLeaveRollbacks.delete(previousName)
+        this.removeMessage(pending.messageId)
+      }
+      this.appendSystemMessage(`${previousName} 改名为 ${name}`)
+    }
+
+    this.knownPeerNames.clear()
+    for (const [id, name] of currentPeers) this.knownPeerNames.set(id, name)
 
     for (const [name, pending] of this.pendingLeaveRollbacks) {
       if (!currentNames.has(name)) continue
@@ -583,6 +653,32 @@ export class ChatSession {
     this.state = { ...this.state, ...partial }
     for (const listener of this.listeners) listener(this.state)
   }
+}
+
+function describeSettingsChange(previous: RoomSettings, next: RoomSettings): string[] {
+  const notices: string[] = []
+
+  if (previous.burnAfterReadMs !== next.burnAfterReadMs) {
+    if (next.burnAfterReadMs === undefined) {
+      notices.push('阅后即焚已关闭')
+    } else if (previous.burnAfterReadMs === undefined) {
+      notices.push(`阅后即焚已开启（阅读后 ${next.burnAfterReadMs / 1000} 秒）`)
+    } else {
+      notices.push(`阅后即焚已调整为阅读后 ${next.burnAfterReadMs / 1000} 秒`)
+    }
+  }
+
+  if (previous.maxMessages !== next.maxMessages) {
+    if (next.maxMessages === undefined) {
+      notices.push('消息数量已设为不限制')
+    } else if (previous.maxMessages === undefined) {
+      notices.push(`消息数量已设为最后 ${next.maxMessages} 条`)
+    } else {
+      notices.push(`消息数量已调整为最后 ${next.maxMessages} 条`)
+    }
+  }
+
+  return notices
 }
 
 function settingsEqual(a: RoomSettings, b: RoomSettings): boolean {

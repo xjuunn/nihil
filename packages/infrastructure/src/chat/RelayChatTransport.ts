@@ -1,5 +1,6 @@
 import {
   createDefaultDisplayName,
+  normalizeDisplayName,
   type ChatControlMessage,
   type ChatError,
   type ChatPayload,
@@ -44,12 +45,13 @@ type RelayClientFrame =
       readonly displayName: string
     }
   | { readonly type: 'message'; readonly payload: string }
+  | { readonly type: 'rename'; readonly displayName: string }
   | { readonly type: 'heartbeat' }
   | { readonly type: 'leave' }
 
 export class RelayChatTransport implements ChatTransport {
   private readonly createId: () => string
-  private readonly configuredDisplayName?: string
+  private configuredDisplayName?: string
   private readonly endpoint: string
 
   private handlers: ChatTransportHandlers | null = null
@@ -111,6 +113,18 @@ export class RelayChatTransport implements ChatTransport {
 
     const wire = await this.cipher.encryptControl(message, this.cipherContext!)
     this.sendFrame({ type: 'message', payload: `${CONTROL_PREFIX}${wire}` })
+  }
+
+  async updateDisplayName(rawDisplayName: string): Promise<void> {
+    const displayName = normalizeDisplayName(rawDisplayName)
+    if (!displayName) return
+
+    this.configuredDisplayName = displayName
+    if (!this.handlers || !this.clientId) return
+
+    this.displayName = displayName
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return
+    this.sendFrame({ type: 'rename', displayName })
   }
 
   async leave(): Promise<void> {

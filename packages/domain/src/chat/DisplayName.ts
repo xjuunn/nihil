@@ -3,6 +3,14 @@ export const MAX_DISPLAY_NAME_LENGTH = 64
 const DEFAULT_NAME_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const DEFAULT_NAME_LENGTH = 4
 
+export function normalizeDisplayName(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+
+  const displayName = value.trim()
+  if (!displayName || displayName.length > MAX_DISPLAY_NAME_LENGTH) return null
+  return displayName
+}
+
 export function createDefaultDisplayName(seed: string): string {
   let hash = 0x811c9dc5
 

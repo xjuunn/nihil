@@ -3,6 +3,7 @@ import { animate } from 'animejs'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   BURN_AFTER_READ_OPTIONS_MS,
+  MAX_DISPLAY_NAME_LENGTH,
   MAX_MESSAGES_OPTIONS,
   type BurnAfterReadMs,
   type MaxMessages,
@@ -12,7 +13,9 @@ import {
 const props = defineProps<{
   open: boolean
   settings: RoomSettings
+  displayName: string
   updateSettings: (settings: RoomSettings) => Promise<boolean>
+  updateDisplayName: (displayName: string) => Promise<boolean>
 }>()
 
 const emit = defineEmits<{ close: [] }>()
@@ -37,9 +40,19 @@ const mounted = ref(false)
 const backdrop = ref<HTMLElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
 const closeButton = ref<HTMLButtonElement | null>(null)
+const nameDraft = ref('')
+const nameSaving = ref(false)
 
 const selectedBurnAfterReadMs = computed(() => props.settings.burnAfterReadMs)
 const selectedMaxMessages = computed(() => props.settings.maxMessages)
+const trimmedName = computed(() => nameDraft.value.trim())
+const canSaveName = computed(
+  () =>
+    trimmedName.value.length > 0 &&
+    trimmedName.value.length <= MAX_DISPLAY_NAME_LENGTH &&
+    trimmedName.value !== props.displayName &&
+    !nameSaving.value,
+)
 
 function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -118,6 +131,27 @@ function animateOut(): void {
   })
 }
 
+async function submitName(): Promise<void> {
+  if (nameSaving.value) return
+
+  const next = trimmedName.value
+  if (!next || next === props.displayName) return
+
+  nameSaving.value = true
+  try {
+    const saved = await props.updateDisplayName(next)
+    if (saved) nameDraft.value = next
+  } finally {
+    nameSaving.value = false
+  }
+}
+
+function handleNameEnter(event: KeyboardEvent): void {
+  if (event.isComposing) return
+  event.preventDefault()
+  void submitName()
+}
+
 function selectBurnAfterReadMs(value?: BurnAfterReadMs): void {
   const next: RoomSettings = {
     ...(value !== undefined ? { burnAfterReadMs: value } : {}),
@@ -145,6 +179,7 @@ watch(
   () => props.open,
   (open) => {
     if (open) {
+      nameDraft.value = props.displayName
       mounted.value = true
       void nextTick(() => {
         animateIn()
@@ -213,6 +248,34 @@ onUnmounted(() => {
         </div>
 
         <div class="flex flex-col gap-6">
+          <form @submit.prevent="submitName">
+            <label
+              for="display-name-setting"
+              class="mb-2 block text-xs text-muted"
+            >
+              我的名字
+            </label>
+            <div class="flex items-center gap-2">
+              <input
+                id="display-name-setting"
+                v-model="nameDraft"
+                type="text"
+                :maxlength="MAX_DISPLAY_NAME_LENGTH"
+                autocomplete="off"
+                enterkeyhint="done"
+                class="min-w-0 flex-1 rounded-lg bg-ink/5 px-3 py-2 text-base text-ink outline-none transition focus:bg-ink/10"
+                @keydown.enter="handleNameEnter"
+              />
+              <button
+                type="submit"
+                :disabled="!canSaveName"
+                class="shrink-0 rounded-lg px-3 py-2 text-sm text-ink transition hover:bg-ink/5 disabled:cursor-not-allowed disabled:text-muted/30 disabled:hover:bg-transparent"
+              >
+                {{ nameSaving ? '保存中' : '保存' }}
+              </button>
+            </div>
+          </form>
+
           <div>
             <h3 id="burn-setting-label" class="mb-2 text-xs text-muted">阅后即焚</h3>
             <div
