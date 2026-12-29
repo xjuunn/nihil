@@ -150,8 +150,8 @@ Web 端部署到 Vercel 时，P2P 继续通过 Trystero 工作；P2P 不可用�
 
 部署配置（已提交在根目录）：
 
-- `vercel.json`：`buildCommand` 为 `npm run build`，`outputDirectory` 为 `dist`，`api/relay.ts` 为 Node.js Function，`maxDuration` 10s。Web 构建完成后会把 `apps/web/dist` 复制到仓库根目录 `dist`，以匹配 Vercel 的默认输出目录并兼容项目设置。
-- Function 入口：`api/relay.ts`，复用 `apps/web/server/relay.ts` 的 Web Standard handler。
+- 根 `vercel.json`：`buildCommand` 为 `npm run build`，`outputDirectory` 为 `dist`，`api/relay.ts` 为 Node.js Function，`maxDuration` 10s。Web 构建完成后会把 `apps/web/dist` 复制到仓库根目录 `dist`，以匹配 Vercel 的默认输出目录并兼容项目设置。
+- Function 入口：根目录 `api/relay.ts`（Vercel Root Directory 为仓库根目录）与 `apps/web/api/relay.ts`（Root Directory 为 `apps/web`），均复用 `apps/web/server/relay.ts` 的 Web Standard handler。`apps/web/vercel.json` 为 `apps/web` 根目录提供同样的构建输出与 Function 配置。
 - 本地开发/预览不需要 Vercel CLI：Vite 的 `nihil-relay` 插件会挂载 `/api/relay`，使用进程内存 store。
 
 生产/预览环境配置 Upstash Redis 或 Vercel KV（二选一）：
@@ -166,7 +166,7 @@ KV_REST_API_URL=...
 KV_REST_API_TOKEN=...
 ```
 
-- Vercel 项目根目录即仓库根目录；导入仓库后确认 Build Command / Output Directory 与 `vercel.json` 一致。
+- Vercel 项目根目录可以设为仓库根目录或 `apps/web`：前者使用根 `vercel.json` 与 `api/relay.ts`，后者使用 `apps/web/vercel.json` 与 `apps/web/api/relay.ts`；两种方式都会输出 `dist` 并提供同域 `/api/relay`。
 - 在 Vercel 项目的 Environment Variables 中为 Production 与 Preview 配置上述变量；修改后重新部署。
 - 生产/预览环境未配置 KV 时，`/api/relay` 返回 503；P2P 仍可工作，但无法降级。
 - 健康检查：`GET https://<domain>/api/relay`，正常返回 `{"ok":true,"store":"redis"}`。

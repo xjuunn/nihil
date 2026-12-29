@@ -59,6 +59,7 @@ npm run typecheck -w @nihil/ui
 │   └── relay.ts             # Vercel Function：/api/relay 入口
 ├── apps/
 │   ├── web/
+│   │   ├── api/relay.ts     # Vercel Root Directory 为 apps/web 时的 Function 入口
 │   │   ├── server/relay.ts  # /api/relay 的 Web Standard handler 与存储适配
 │   │   └── src/             # 组合根 + Vite 入口
 │   ├── desktop/             # 桌面端占位（后续 Tauri / Electron）
@@ -95,7 +96,7 @@ npm run typecheck -w @nihil/ui
 - `@nihil/application` 只依赖 `@nihil/domain`，不依赖 Vue、Trystero、浏览器 UI 或具体存储。
 - `@nihil/infrastructure` 实现 `@nihil/domain` 定义的端口，可以依赖 Trystero 和浏览器能力。
 - `@nihil/ui` 只依赖 `@nihil/application`、`@nihil/domain`、Vue、anime.js；禁止直接 import `@nihil/infrastructure`。
-- `apps/web` 是组合根：负责解析 URL 房间 ID、加载会话级显示名与客户端 ID，注入 `WebCryptoMessageCipher`、`TrysteroChatTransport`、`RelayChatTransport` 与 `FallbackChatTransport` 创建 `ChatSession`，并把会话传给 `ChatPage`。`/api/relay` 的服务端协议与存储适配在 `apps/web/server/relay.ts`，根目录 `api/relay.ts` 只做 Vercel Function 入口。
+- `apps/web` 是组合根：负责解析 URL 房间 ID、加载会话级显示名与客户端 ID，注入 `WebCryptoMessageCipher`、`TrysteroChatTransport`、`RelayChatTransport` 与 `FallbackChatTransport` 创建 `ChatSession`，并把会话传给 `ChatPage`。`/api/relay` 的服务端协议与存储适配在 `apps/web/server/relay.ts`；根目录 `api/relay.ts` 与 `apps/web/api/relay.ts` 只做 Vercel Function 入口，分别兼容仓库根目录和 `apps/web` 作为 Vercel Root Directory。
 - 业务逻辑不要写进 `apps/*` 或 Vue 组件；组件只负责展示和交互，用例放在 `@nihil/application`，领域规则放在 `@nihil/domain`。
 - Trystero 只允许出现在 `packages/infrastructure/src/chat/TrysteroChatTransport.ts`，不要在其他包中直接使用。
 - 新增平台能力时，先在 domain/application 定义端口，再在 infrastructure 或对应 app 中实现，最后由 app 组合根注入。

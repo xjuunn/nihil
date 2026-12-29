@@ -23,6 +23,7 @@
 │   └── relay.ts             # Vercel Function：/api/relay 入口
 ├── apps/
 │   ├── web/
+│   │   ├── api/relay.ts     # Vercel Root Directory 为 apps/web 时的 Function 入口
 │   │   ├── server/relay.ts  # /api/relay 的 Web Standard handler 与存储适配
 │   │   └── src/             # Vue 3 + Vite，组合根与平台入口
 │   ├── desktop/             # 占位，后续接入 Tauri / Electron
@@ -72,7 +73,7 @@
 - `@nihil/ui`：依赖 `@nihil/application`、`@nihil/domain`、Vue、anime.js；**禁止依赖 `@nihil/infrastructure`**。
 - `@nihil/web`：组合根，依赖 domain、application、infrastructure、ui，负责依赖装配与平台启动。
 - 禁止跨层直接调用：组件不直接调用 Trystero，应用层不引用 Vue，领域层不引用平台 UI。
-- `/api/relay` 的服务端协议与存储适配位于 `apps/web/server/relay.ts`；根目录 `api/relay.ts` 只做 Vercel Function 入口，不承载业务逻辑。
+- `/api/relay` 的服务端协议与存储适配位于 `apps/web/server/relay.ts`；根目录 `api/relay.ts` 与 `apps/web/api/relay.ts` 只做 Vercel Function 入口，分别兼容仓库根目录和 `apps/web` 作为 Vercel Root Directory，不承载业务逻辑。
 
 ## 4. 各层职责
 
@@ -340,7 +341,7 @@ const transport = new FallbackChatTransport(
 const session = new ChatSession(transport, room)
 ```
 
-然后把 `session` 传给 `ChatPage`。`apps/web/src/main.ts` 只负责导入 `@nihil/ui/style.css`、挂载根组件。`apps/web/server/relay.ts` 同时被 Vite 中继插件与根 `api/relay.ts` 复用。
+然后把 `session` 传给 `ChatPage`。`apps/web/src/main.ts` 只负责导入 `@nihil/ui/style.css`、挂载根组件。`apps/web/server/relay.ts` 同时被 Vite 中继插件、根 `api/relay.ts` 与 `apps/web/api/relay.ts` 复用。
 
 Vite 配置：
 
@@ -507,7 +508,7 @@ Trystero room.ready 成功，但信令不可用或 P2P 未建立
 ### 修改中继协议或降级策略
 
 1. 先更新 `packages/infrastructure/src/chat/RelayChatTransport.ts` 与 `FallbackChatTransport.ts` 的端口/状态机。
-2. 同步修改 `apps/web/server/relay.ts` 的请求校验、动作与存储适配，以及根 `api/relay.ts` 入口（如需要）。
+2. 同步修改 `apps/web/server/relay.ts` 的请求校验、动作与存储适配，以及根 `api/relay.ts` 与 `apps/web/api/relay.ts` 入口（如需要）。
 3. 更新本地 Vite 中继中间件与 `vercel.json`（如涉及部署配置）。
 4. 同步更新本文档、`AGENTS.md`、`docs/development.md` 的部署与验证说明。
 
