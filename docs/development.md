@@ -141,9 +141,10 @@ npm run build
 21. 生产/预览环境配置 Upstash Redis（`REDIS_URL`）后，`GET /api/relay` 返回 `{"ok":true,"store":"redis"}`；未配置 Redis 返回 503，P2P 仍可工作。模拟阻断公网信令时，Trystero 自身的 WebSocket 网络错误可忽略。
 22. 内容保护：消息文本与图片无法被鼠标拖选、双击或触摸长按选中；右键不弹出上下文菜单；Ctrl/Cmd+A/C/X 无效；将文本、图片、文件或链接拖入页面不会插入输入框、打开文件或跳转；输入框仍可正常输入、移动光标、粘贴与发送；右上角菜单“分享”仍可复制当前 URL。
 
-## 10. 文档同步流程
+## 10. Git 提交与推送规则
 
-文档与代码必须在同一变更中更新。提交前检查：
+- 未经用户明确批准，禁止自动执行 `git push`（或任何向远端推送的操作）；默认只在本地修改与提交，等待用户明确指示后再推送。
+- 文档与代码必须在同一变更中更新。提交前检查：
 
 - 改了目录、workspace、脚本、端口、依赖：更新 `docs/development.md`、`AGENTS.md`。
 - 改了分层、包职责、数据流、传输协议、隐私策略：更新 `docs/architecture.md`、`docs/development.md`、`AGENTS.md`。
