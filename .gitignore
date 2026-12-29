@@ -77,3 +77,5 @@ apps/mobile/ios/App/DerivedData/
 apps/mobile/ios/App/App.xcodeproj/xcuserdata/
 apps/mobile/ios/App/App.xcworkspace/xcuserdata/
 *.xcuserstate
+.vercel
+.env*
