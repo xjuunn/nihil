@@ -23,6 +23,9 @@ useReadReceipts(scroller, () => state.value.messages, markMessagesRead)
 useContentProtection()
 
 const canSend = computed(() => state.value.status === 'connected')
+const hasOtherParticipants = computed(() =>
+  state.value.participants.some((participant) => !participant.isSelf),
+)
 const errorMessage = computed(() =>
   state.value.status === 'error' && state.value.error
     ? formatChatError(state.value.error)
@@ -57,6 +60,11 @@ watch(
 )
 
 watch(viewportHeight, async () => {
+  await nextTick()
+  scrollToBottom(false)
+})
+
+watch(hasOtherParticipants, async () => {
   await nextTick()
   scrollToBottom(false)
 })
@@ -98,6 +106,7 @@ onMounted(() => {
       <main
         ref="scroller"
         class="scrollbar-none flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 pt-16 sm:px-7"
+        :class="hasOtherParticipants ? '' : 'pb-[max(1rem,env(safe-area-inset-bottom))]'"
         aria-label="聊天记录"
       >
         <ol
@@ -113,13 +122,14 @@ onMounted(() => {
 
       <p
         v-if="errorMessage"
-        class="px-5 pb-1 text-center text-xs text-red-300/70 sm:px-7"
+        class="px-5 text-center text-xs text-red-300/70 sm:px-7"
+        :class="hasOtherParticipants ? 'pb-1' : 'pb-[max(1rem,env(safe-area-inset-bottom))]'"
         role="alert"
       >
         {{ errorMessage }}
       </p>
 
-      <ChatComposer :ready="canSend" :send="handleSend" />
+      <ChatComposer v-if="hasOtherParticipants" :ready="canSend" :send="handleSend" />
     </div>
   </div>
 </template>

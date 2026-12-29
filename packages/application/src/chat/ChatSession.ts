@@ -104,7 +104,7 @@ export class ChatSession {
       if (this.disposed) return
       this.joined = true
       this.syncConnectionInfo()
-      this.appendSystemMessage('你加入了房间')
+      this.appendSystemMessage('已就绪')
       this.syncParticipantNotifications(this.state.participants)
       if (this.state.status === 'connecting') {
         this.update({ status: this.hasPeer() ? 'connected' : 'waiting' })
