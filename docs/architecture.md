@@ -362,7 +362,7 @@ URL 房间规则：
 
 | 文件 | 职责 |
 | --- | --- |
-| `chat/ChatPage.vue` | 页面布局、滚动控制、页面入场动画、条件元素（顶部 `<nav>`、输入区等）的 anime.js 显示/隐藏动画、错误文本展示、组合组件 |
+| `chat/ChatPage.vue` | 页面布局、滚动控制、页面入场动画；通过 `<Transition :css="false">` + anime.js 为顶部 `<nav>` 与输入区提供高度折叠、淡入淡出、轻位移及消息区内边距同步动画（退场结束后移除节点，`prefers-reduced-motion` 直接切换）；错误文本展示、组合组件 |
 | `chat/components/ChatMenu.vue` | 顶部 `<nav>` 区域内的菜单按钮、分享 URL、打开状态面板与设置面板；菜单下拉的显示/隐藏使用 anime.js 动画 |
 | `chat/components/StatusPanel.vue` | 状态面板：小屏底部抽屉、大屏居中弹窗，展示连接方式、状态、成员、房间 ID 与中继地址；显示/隐藏使用 anime.js 动画 |
 | `chat/components/RoomSettingsPanel.vue` | 房间设置面板：小屏底部抽屉、大屏居中弹窗，配置阅后即焚与消息数量并同步全房间；显示/隐藏使用 anime.js 动画 |
@@ -378,12 +378,13 @@ URL 房间规则：
 
 - `useChat(session)` 在 `onMounted` 订阅状态并调用 `connect()`，在 `onUnmounted` 调用 `disconnect()`。
 - 消息数量变化后自动滚动到底部。
+- 顶部 `<nav>` 与输入区随 `hasOtherParticipants` 条件渲染，使用 `<Transition :css="false">` 的 `@enter` / `@leave` 钩子调用 anime.js：`height` 从 `0` 展开到实测高度或折叠回 `0`，配合透明度与 `±4–6px` 位移；动画期间同步过渡消息区 `paddingTop` / `paddingBottom` 并保持滚动贴底，结束后清理内联样式并移除节点；`prefers-reduced-motion` 下跳过动画直接切换。
 - 页面只有顶部 `<nav>` 区域（仅房间内存在其他参与者时渲染，位于消息区上方并占据布局空间，内含 `ChatMenu`）、消息区（含系统通知）、输入区（仅房间内存在其他参与者时显示）、错误文本（仅错误时显示）；房间内只有自己时隐藏顶部 `<nav>`（含菜单按钮）、输入框与发送按钮，消息区保留顶部/底部安全区留白；菜单按钮不绝对覆盖消息区，避免与消息文字重叠；菜单、状态面板与设置面板仅在用户主动打开时出现。
 - 当前没有页眉、常驻状态栏、空状态、中心指示灯、常驻复制按钮、常驻设置按钮、消息气泡、时间戳、分隔线或提示文案；系统通知与菜单/状态/设置面板内功能性文案是唯一允许的提示性文本。
 - 当前消息组件渲染 `message.text` 与发送方状态对钩：系统消息（`kind === 'system'` 或 `author === 'system'`）水平居中、小号弱化文字；普通消息左右对齐；发送方自己的文本消息在 `status` 为 `sent`/`delivered` 时显示单对钩，`read` 时显示双对钩，`sending`/`failed`/`recalled` 不显示；对钩使用低对比 `text-muted`，带 `role="img"` 与 `aria-label="已发送"` / `"已读"`。未来媒体消息、引用、撤回、发送者名称在 UI 层按 `kind` / `sender` / `replyTo` / `status` 分支展示。
 - `useReadReceipts` 负责已读的浏览器活跃与可视判定：`document.visibilityState === 'visible'` 且 `document.hasFocus()` 时，才把位于消息区可视范围内（可见高度不少于 `min(消息高度, 24px)`）的对方消息与系统通知 id 交给 `ChatSession.markMessagesRead(ids)`；系统通知由应用层本地标记已读并参与阅后即焚计时，但不发送已读回执；监听 `visibilitychange`、`focus`、`pageshow`、消息渲染与 IntersectionObserver 变化。页面在后台、失焦、消息不在可视区域时不标记已读、不发送回执、不启动计时。
 - `useContentProtection` 在 `ChatPage` 挂载时向 `document` 注册捕获阶段事件监听，禁止选中、拖拽、复制/剪切、右键菜单与拖入内容；`style.css` 同时以 `user-select: none`、`-webkit-touch-callout: none`、`-webkit-user-drag: none` 禁用浏览器默认选择与拖拽。`ChatMenu` 的“分享”是唯一例外：临时复制节点带 `data-allow-copy`，复制事件被放行。
-- 具体视觉与动效规范见 `docs/design.md`；所有元素的显示与隐藏都必须使用 anime.js 动画完成，退出动画结束后再移除节点，微动效需轻盈灵动但克制、接近 iOS 效果，并尊重 `prefers-reduced-motion`。
+- 具体视觉与动效规范见 `docs/design.md`；所有元素的显示与隐藏都必须使用 anime.js 动画完成（顶部 `<nav>`、输入区已使用高度折叠 + 淡入淡出 + 轻位移动画），退出动画结束后再移除节点，微动效需轻盈灵动但克制、接近 iOS 效果，并尊重 `prefers-reduced-motion`。
 
 ### 4.5 `apps/web`
 

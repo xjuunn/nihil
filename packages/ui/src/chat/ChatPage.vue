@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { animate } from 'animejs'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { ChatSession } from '@nihil/application'
 import ChatComposer from './components/ChatComposer.vue'
 import ChatMenu from './components/ChatMenu.vue'
@@ -32,6 +32,19 @@ const errorMessage = computed(() =>
     : null,
 )
 
+type PresenceAnimationParams = Parameters<typeof animate>[1]
+type PaddingSnapshot = { top: string; bottom: string }
+
+const activePresenceAnimations = new WeakMap<Element, ReturnType<typeof animate>>()
+let previousMainPadding: PaddingSnapshot | null = null
+let mainPaddingVersion = 0
+let animatedMainPaddingVersion = -1
+let mainPaddingAnimation: ReturnType<typeof animate> | null = null
+
+function prefersReducedMotion(): boolean {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
 function scrollToBottom(smooth = true) {
   const element = scroller.value
   if (!element) return
@@ -42,6 +55,168 @@ function scrollToBottom(smooth = true) {
   })
 }
 
+function cancelPresenceAnimation(element: Element): void {
+  const animation = activePresenceAnimations.get(element)
+  if (!animation) return
+  animation.cancel()
+  activePresenceAnimations.delete(element)
+}
+
+function clearPresenceStyles(element: HTMLElement): void {
+  element.style.height = ''
+  element.style.opacity = ''
+  element.style.transform = ''
+  element.style.pointerEvents = ''
+}
+
+function resetPresenceElement(element: Element): void {
+  cancelPresenceAnimation(element)
+  if (element instanceof HTMLElement) clearPresenceStyles(element)
+}
+
+function playPresenceAnimation(
+  element: HTMLElement,
+  params: PresenceAnimationParams,
+  done?: () => void,
+): void {
+  cancelPresenceAnimation(element)
+  const animation = animate(element, {
+    ...params,
+    onComplete: () => {
+      activePresenceAnimations.delete(element)
+      done?.()
+    },
+  })
+  activePresenceAnimations.set(element, animation)
+}
+
+function playEnterAnimation(
+  element: Element,
+  done: () => void,
+  options: { fromY: number; duration: number },
+): void {
+  if (!(element instanceof HTMLElement)) {
+    done()
+    return
+  }
+  cancelPresenceAnimation(element)
+  if (prefersReducedMotion()) {
+    clearPresenceStyles(element)
+    done()
+    return
+  }
+
+  const targetHeight = element.getBoundingClientRect().height
+  element.style.height = '0px'
+  element.style.opacity = '0'
+  element.style.pointerEvents = ''
+  playPresenceAnimation(
+    element,
+    {
+      height: [0, targetHeight],
+      opacity: [0, 1],
+      translateY: [options.fromY, 0],
+      duration: options.duration,
+      ease: 'outExpo',
+      onUpdate: () => scrollToBottom(false),
+    },
+    () => {
+      clearPresenceStyles(element)
+      scrollToBottom(false)
+      done()
+    },
+  )
+}
+
+function playLeaveAnimation(
+  element: Element,
+  done: () => void,
+  options: { toY: number; duration: number },
+): void {
+  if (!(element instanceof HTMLElement)) {
+    done()
+    return
+  }
+  cancelPresenceAnimation(element)
+  if (prefersReducedMotion()) {
+    done()
+    return
+  }
+
+  const currentHeight = element.getBoundingClientRect().height
+  const currentOpacity = Number(window.getComputedStyle(element).opacity)
+  element.style.height = `${currentHeight}px`
+  element.style.pointerEvents = 'none'
+  playPresenceAnimation(
+    element,
+    {
+      height: [currentHeight, 0],
+      opacity: [Number.isFinite(currentOpacity) ? currentOpacity : 1, 0],
+      translateY: [0, options.toY],
+      duration: options.duration,
+      ease: 'inQuad',
+      onUpdate: () => scrollToBottom(false),
+    },
+    () => {
+      scrollToBottom(false)
+      done()
+    },
+  )
+}
+
+function animateMainPadding(duration: number): void {
+  if (animatedMainPaddingVersion === mainPaddingVersion) return
+  const element = scroller.value
+  const from = previousMainPadding
+  if (!element || !from) return
+  animatedMainPaddingVersion = mainPaddingVersion
+
+  mainPaddingAnimation?.cancel()
+  mainPaddingAnimation = null
+  element.style.paddingTop = ''
+  element.style.paddingBottom = ''
+  if (prefersReducedMotion()) return
+
+  const targetStyle = window.getComputedStyle(element)
+  const target: PaddingSnapshot = {
+    top: targetStyle.paddingTop,
+    bottom: targetStyle.paddingBottom,
+  }
+  element.style.paddingTop = from.top
+  element.style.paddingBottom = from.bottom
+  mainPaddingAnimation = animate(element, {
+    paddingTop: [from.top, target.top],
+    paddingBottom: [from.bottom, target.bottom],
+    duration,
+    ease: duration >= 240 ? 'outExpo' : 'inQuad',
+    onComplete: () => {
+      element.style.paddingTop = ''
+      element.style.paddingBottom = ''
+      mainPaddingAnimation = null
+    },
+  })
+}
+
+function animateNavEnter(element: Element, done: () => void): void {
+  animateMainPadding(240)
+  playEnterAnimation(element, done, { fromY: -4, duration: 240 })
+}
+
+function animateNavLeave(element: Element, done: () => void): void {
+  animateMainPadding(180)
+  playLeaveAnimation(element, done, { toY: -4, duration: 180 })
+}
+
+function animateComposerEnter(element: Element, done: () => void): void {
+  animateMainPadding(240)
+  playEnterAnimation(element, done, { fromY: 6, duration: 240 })
+}
+
+function animateComposerLeave(element: Element, done: () => void): void {
+  animateMainPadding(180)
+  playLeaveAnimation(element, done, { toY: 4, duration: 180 })
+}
+
 async function handleSend(text: string): Promise<boolean> {
   const sent = await sendMessage(text)
   if (!sent) return false
@@ -50,6 +225,18 @@ async function handleSend(text: string): Promise<boolean> {
   scrollToBottom()
   return true
 }
+
+watch(
+  hasOtherParticipants,
+  () => {
+    const element = scroller.value
+    if (!element) return
+    const style = window.getComputedStyle(element)
+    previousMainPadding = { top: style.paddingTop, bottom: style.paddingBottom }
+    mainPaddingVersion += 1
+  },
+  { flush: 'sync' },
+)
 
 watch(
   () => state.value.messages.length,
@@ -73,7 +260,7 @@ onMounted(() => {
   const element = shell.value
   if (!element) return
 
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  if (prefersReducedMotion()) {
     element.style.opacity = '1'
     return
   }
@@ -85,6 +272,15 @@ onMounted(() => {
     ease: 'outExpo',
   })
 })
+
+onUnmounted(() => {
+  mainPaddingAnimation?.cancel()
+  mainPaddingAnimation = null
+  const element = scroller.value
+  if (!element) return
+  element.style.paddingTop = ''
+  element.style.paddingBottom = ''
+})
 </script>
 
 <template>
@@ -94,20 +290,30 @@ onMounted(() => {
     :style="shellStyle"
   >
     <div class="relative flex h-full w-full max-w-2xl flex-col">
-      <nav
-        v-if="hasOtherParticipants"
-        class="flex shrink-0 justify-end px-5 pt-[max(1rem,env(safe-area-inset-top))] sm:px-7"
-        aria-label="顶部菜单"
+      <Transition
+        :css="false"
+        @enter="animateNavEnter"
+        @leave="animateNavLeave"
+        @enter-cancelled="resetPresenceElement"
+        @leave-cancelled="resetPresenceElement"
       >
-        <ChatMenu
-          :connection="state.connection"
-          :status="state.status"
-          :participants="state.participants"
-          :room-id="state.roomId"
-          :settings="state.settings"
-          :update-settings="updateSettings"
-        />
-      </nav>
+        <nav
+          v-if="hasOtherParticipants"
+          class="shrink-0 overflow-hidden"
+          aria-label="顶部菜单"
+        >
+          <div class="flex justify-end px-5 pt-[max(1rem,env(safe-area-inset-top))] sm:px-7">
+            <ChatMenu
+              :connection="state.connection"
+              :status="state.status"
+              :participants="state.participants"
+              :room-id="state.roomId"
+              :settings="state.settings"
+              :update-settings="updateSettings"
+            />
+          </div>
+        </nav>
+      </Transition>
 
       <main
         ref="scroller"
@@ -139,7 +345,17 @@ onMounted(() => {
         {{ errorMessage }}
       </p>
 
-      <ChatComposer v-if="hasOtherParticipants" :ready="canSend" :send="handleSend" />
+      <Transition
+        :css="false"
+        @enter="animateComposerEnter"
+        @leave="animateComposerLeave"
+        @enter-cancelled="resetPresenceElement"
+        @leave-cancelled="resetPresenceElement"
+      >
+        <div v-if="hasOtherParticipants" class="shrink-0 overflow-hidden">
+          <ChatComposer :ready="canSend" :send="handleSend" />
+        </div>
+      </Transition>
     </div>
   </div>
 </template>
