@@ -262,9 +262,20 @@ export class ChatSession {
     onParticipantsChange: (participants) => {
       if (this.disposed) return
 
+      const previousPeerIds = new Set(
+        this.state.participants
+          .filter((participant) => !participant.isSelf)
+          .map((participant) => participant.id),
+      )
       const next = participants.map((participant) => ({ ...participant }))
+      const nextPeerIds = new Set(
+        next.filter((participant) => !participant.isSelf).map((participant) => participant.id),
+      )
+      const peerSessionEnded =
+        previousPeerIds.size > 0 &&
+        ![...previousPeerIds].some((participantId) => nextPeerIds.has(participantId))
 
-      if (next.some((participant) => !participant.isSelf)) {
+      if (nextPeerIds.size > 0) {
         this.update({ participants: next, status: 'connected', error: null })
       } else {
         this.update({
@@ -273,6 +284,7 @@ export class ChatSession {
         })
       }
 
+      if (peerSessionEnded) this.removeUnreadSelfMessages()
       this.syncConnectionInfo()
       if (this.joined) {
         this.syncParticipantNotifications(next)
@@ -611,6 +623,19 @@ export class ChatSession {
     this.expiryTimers.clear()
   }
 
+  private removeUnreadSelfMessages(): void {
+    const messages = this.state.messages.filter(
+      (message) =>
+        message.author !== 'self' ||
+        isSystemMessage(message) ||
+        !isPendingSelfStatus(message.status),
+    )
+    if (messages.length === this.state.messages.length) return
+
+    this.update({ messages })
+    this.syncExpiryTimers(messages, this.now(), false)
+  }
+
   private removeMessage(id: string): void {
     const timer = this.expiryTimers.get(id)
     if (timer !== undefined) {
@@ -687,6 +712,10 @@ function settingsEqual(a: RoomSettings, b: RoomSettings): boolean {
 
 function isMessageReadForBurn(message: ChatMessage): boolean {
   return message.status === 'read'
+}
+
+function isPendingSelfStatus(status: MessageDeliveryStatus): boolean {
+  return status === 'sending' || status === 'sent' || status === 'delivered'
 }
 
 function isSystemMessage(message: ChatMessage): boolean {

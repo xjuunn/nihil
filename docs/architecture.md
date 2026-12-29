@@ -288,7 +288,7 @@ new ChatSession(transport, room, { createId?, now?, leaveGraceMs?, persistDispla
 - 处理传输回调：
   - `onMessage`：校验载荷、按 `id` 去重、追加 `author: 'peer'` 的消息（`status: 'delivered'`）；此时不发送 `read-receipt`、不启动本端阅后即焚计时，等待 UI 在页面活跃且消息实际可见时调用 `markMessagesRead()`。
   - `onControl`：校验控制消息；收到 `room-settings` 时按 `version` 与 `updatedBy` 决定是否采纳：版本更高者覆盖，同版本按 `updatedBy` 字典序较大者胜出，旧版本忽略。采纳后立即更新 `settings` 并对已有消息重新应用计时/裁剪；若消息未带 `silent: true`，按实际变化字段追加设置变更系统通知（用于本地调整的广播接收端；`silent: true` 用于后加入成员同步，不追加通知）。收到 `read-receipt` 时忽略自身发出的回执，将截至目标消息的全部己方文本消息标记为 `read`，更新对应 `Participant.lastReadMessageId`；若开启阅后即焚，仅为本次新变为已读的己方消息写入 `expiresAt = now + burnAfterReadMs` 并启动定时器。
-  - `onParticipantsChange`：更新参与者列表；存在非自身成员时为 `connected`，否则回到 `waiting`（若当前为 `error` 则保持 `error`）。同步 `transport.getConnectionInfo()` 到 `connection`（P2P/中转与中继地址）。加入成功后除同步成员通知外，若当前设置版本大于 0 且存在其他成员，则以 `silent: true` 广播当前 `room-settings`，使后加入成员与断线重连成员获得最新设置且不产生设置变更通知；版本为 0 时不主动广播。成员通知按 participant id 映射（`knownPeerNames`）与显示名差异比较：新名字追加“XXXX 加入了房间”；已宣布名字消失时立即追加“XXXX 离开了房间”，与状态回到 `waiting`、隐藏顶部 `<nav>`/输入区在同一状态更新中完成；同时记录 `8000ms` 同名重连窗口，窗口内同名成员重新出现则移除该离开通知并抑制加入通知，窗口结束后才允许再次宣告加入/离开。若已知 participant id 的名字变化，视为实时改名：只把 `announcedParticipantNames` 中的旧名字替换为新名字，撤销旧名字可能对应的离开回滚通知，并追加“旧名字 改名为 新名字”系统通知，不追加误报的加入/离开通知。名字取 `Participant.displayName`，缺失时用 `createDefaultDisplayName(id)` 兜底。
+  - `onParticipantsChange`：更新参与者列表；存在非自身成员时为 `connected`，否则回到 `waiting`（若当前为 `error` 则保持 `error`）。同步 `transport.getConnectionInfo()` 到 `connection`（P2P/中转与中继地址）。加入成功后除同步成员通知外，若当前设置版本大于 0 且存在其他成员，则以 `silent: true` 广播当前 `room-settings`，使后加入成员与断线重连成员获得最新设置且不产生设置变更通知；版本为 0 时不主动广播。成员通知按 participant id 映射（`knownPeerNames`）与显示名差异比较：新名字追加“XXXX 加入了房间”；已宣布名字消失时立即追加“XXXX 离开了房间”，与状态回到 `waiting`、隐藏顶部 `<nav>`/输入区在同一状态更新中完成；同时记录 `8000ms` 同名重连窗口，窗口内同名成员重新出现则移除该离开通知并抑制加入通知，窗口结束后才允许再次宣告加入/离开。若已知 participant id 的名字变化，视为实时改名：只把 `announcedParticipantNames` 中的旧名字替换为新名字，撤销旧名字可能对应的离开回滚通知，并追加“旧名字 改名为 新名字”系统通知，不追加误报的加入/离开通知。名字取 `Participant.displayName`，缺失时用 `createDefaultDisplayName(id)` 兜底。当房间内原有非自身成员全部消失（对方会话结束，含被新成员直接替换）时，己方仍处于 `sending` / `sent` / `delivered` 的非系统消息已不可能被对方阅读（重连或重新加入不重放历史），`ChatSession` 会将其从 `messages` 移除并同步清理过期定时器；`read`、`failed`、`recalled` 与系统通知保留。UI 侧同样通过退场动画移除节点。
   - 系统通知只保存在本地内存消息列表，不通过传输端口发送；加入/离开、实时改名与房间设置变更通知由各端根据成员变化或控制消息在本地生成。
   - `onError`：无对端时记录错误；有对端时忽略非致命错误，`decrypt-failed`、`encryption-failed`、`room-full`、`password-required`、`invalid-room` 仍会进入错误状态。
   - `onTyping` / `onReadReceipt`：更新对应参与者的 `typing` / `lastReadMessageId`，作为传输层预留回调；当前已读回执通过加密 `read-receipt` 控制消息走 `onControl`。
@@ -471,11 +471,12 @@ Trystero 发现并连接对端
   → transport 通过 getUsers() + selfId + 已知显示名重新构建 Participant[]
   → ChatSession.onParticipantsChange(participants)
   → 存在非自身成员 → state.status = 'connected'
+  → 原有非自身成员全部消失（对方会话结束，含被新成员直接替换）→ 移除己方未读（sending / sent / delivered）非系统消息并清理过期定时器，read / failed / recalled 与系统通知保留
   → 按显示名对比：新名字 → 追加“XXXX 加入了房间”；名字消失 → 立即追加“XXXX 离开了房间”，并记录 8000ms 同名重连撤销窗口；已知 participant id 改名 → 追加“旧名字 改名为 新名字”，不追加误报的加入/离开通知
   → 存在其他参与者：顶部 <nav> 菜单区与 ChatComposer（输入框与发送按钮）显示，发送按钮可用
 ```
 
-对端离开时同理，非自身成员为空后状态回到 `waiting`，顶部 `<nav>` 菜单区与 `ChatComposer` 隐藏（菜单按钮、输入框与发送按钮移除），并在同一状态更新中立即追加“XXXX 离开了房间”，因此隐藏输入区/菜单与离开通知同时出现；同一显示名在 `8000ms` 窗口内重新出现时移除该离开通知并抑制加入通知，窗口结束后才允许再次宣告加入/离开。已宣布的成员实时改名时，`ChatSession` 通过 `knownPeerNames`（participant id → 名字）识别，只替换已宣布名字并撤销旧名字的离开回滚，追加“旧名字 改名为 新名字”系统通知，不追加误报的加入/离开通知；对端离开通知始终使用最新名字。由于依赖底层连接检测，状态变化可能有几秒延迟。连续刷新时，同一标签页复用同一显示名，短暂出现的离开通知会在同名重新加入时撤销，不会留下大量重复通知。系统通知不通过网络同步，由双方各自的成员变化事件生成。
+对端离开时同理，非自身成员为空后状态回到 `waiting`，顶部 `<nav>` 菜单区与 `ChatComposer` 隐藏（菜单按钮、输入框与发送按钮移除），并在同一状态更新中立即追加“XXXX 离开了房间”，因此隐藏输入区/菜单与离开通知同时出现；同时己方未读（`sending` / `sent` / `delivered`）的非系统消息因对方重新加入后不可见而无法再被阅读，会被移除并播放退场动画，避免留下永远未读的消息。同一显示名在 `8000ms` 窗口内重新出现时移除该离开通知并抑制加入通知，窗口结束后才允许再次宣告加入/离开。已宣布的成员实时改名时，`ChatSession` 通过 `knownPeerNames`（participant id → 名字）识别，只替换已宣布名字并撤销旧名字的离开回滚，追加“旧名字 改名为 新名字”系统通知，不追加误报的加入/离开通知；对端离开通知始终使用最新名字。由于依赖底层连接检测，状态变化可能有几秒延迟。连续刷新时，同一标签页复用同一显示名，短暂出现的离开通知会在同名重新加入时撤销，不会留下大量重复通知。系统通知不通过网络同步，由双方各自的成员变化事件生成。
 
 ### 5.3 发送消息
 

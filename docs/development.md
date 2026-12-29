@@ -85,7 +85,7 @@ npm install
 - 错误：domain 的 `ChatErrorCode`；UI 文案只在 `packages/ui/src/chat/errorMessage.ts` 映射。
 - 加密：domain 的 `MessageCipher` 端口；`WebCryptoMessageCipher` 已实现 AES-GCM + HKDF-SHA256（普通消息 AAD 为 `roomId`，控制消息 AAD 为 `${roomId}\0control`），由 `apps/*` 组合根同时注入 P2P 与中继传输。
 - P2P/中继降级：`FallbackChatTransport` 组合 `TrysteroChatTransport` 与 `RelayChatTransport`；`/api/relay` 的 WebSocket 运行时与 Redis/内存 broker 在 `apps/web/server/relay.ts`。
-- 保留策略与房间设置：`RoomSettings`（阅后即焚 5/10 秒、消息数量 5/10 条）与 `read-receipt` 已读回执通过 `ChatTransport.sendControl` / `onControl` 的加密控制通道传输；设置由 `ChatSession.updateSettings()` / `onControl` 按 `version` + `updatedBy` 收敛；控制消息可携带 `silent: true` 表示仅同步设置状态，用户主动调整设置时本地与对端按实际变化字段追加设置变更系统通知，参与者变化触发同步时使用 `silent: true` 不追加通知；`ChatSession.append()` 与设置更新统一处理消息过期定时器与 `maxMessages` 裁剪；阅后即焚仅在已读后计时——对方消息需由 UI 的 `useReadReceipts` 在页面可见、窗口聚焦且消息实际进入可视范围后调用 `markMessagesRead()` 标记已读并回执，己方消息收到回执后才已读，后台/失焦/不可见消息不设置 `expiresAt`；发送方消息以单/双对钩展示发送/已读状态；`RoomPolicy.retention` 保留为静态兼容策略。
+- 保留策略与房间设置：`RoomSettings`（阅后即焚 5/10 秒、消息数量 5/10 条）与 `read-receipt` 已读回执通过 `ChatTransport.sendControl` / `onControl` 的加密控制通道传输；设置由 `ChatSession.updateSettings()` / `onControl` 按 `version` + `updatedBy` 收敛；控制消息可携带 `silent: true` 表示仅同步设置状态，用户主动调整设置时本地与对端按实际变化字段追加设置变更系统通知，参与者变化触发同步时使用 `silent: true` 不追加通知；`ChatSession.append()` 与设置更新统一处理消息过期定时器与 `maxMessages` 裁剪；阅后即焚仅在已读后计时——对方消息需由 UI 的 `useReadReceipts` 在页面可见、窗口聚焦且消息实际进入可视范围后调用 `markMessagesRead()` 标记已读并回执，己方消息收到回执后才已读，后台/失焦/不可见消息不设置 `expiresAt`；发送方消息以单/双对钩展示发送/已读状态；对方会话结束（原有非自身成员全部消失，含被新成员直接替换）时，己方 `sending` / `sent` / `delivered` 的非系统消息无法再被阅读，会从状态移除并清理过期定时器，`read` / `failed` / `recalled` 与系统通知保留；`RoomPolicy.retention` 保留为静态兼容策略。
 - 显示名与改名通知：显示名由组合根从 `sessionStorage` 的会话身份键加载（默认 4 位随机字符），用户在设置面板修改后经 `normalizeDisplayName` 校验（去首尾空白、非空、最长 64 字符）写回同一身份键（`clientId` 不变），通过 `ChatSession.updateDisplayName()` 与 `ChatTransport.updateDisplayName()` 同步到传输层（P2P 重新广播 `presence`，中继发送 `rename` 帧）；本端追加“你已将名字改为 XXXX”系统通知，对端按 participant id 识别已宣布成员改名并追加“旧名字 改名为 新名字”，不产生误报的加入/离开通知。
 - 通话、防截屏/录屏：后续新增独立端口，不要扩展 `ChatTransport`。
 
@@ -122,7 +122,7 @@ npm run build
 涉及界面或通信的改动，还应手动或使用浏览器自动化验证：
 
 1. 打开 `http://localhost:3003/` 后 URL 自动带有 `?room=<16 位 ID>`，消息区显示居中的“已就绪”系统通知；房间内只有自己时顶部 `<nav>` 菜单区、输入框与发送按钮全部隐藏，消息区保留顶部/底部安全区留白。
-2. 同一 URL 在两个浏览器上下文/设备中打开，双方显示“XXXX 加入了房间”系统通知，顶部 `<nav>` 菜单区、输入框与发送按钮通过 anime.js 高度折叠 + 淡入淡出 + 轻位移动画出现（约 `240ms`，无横向滚动、消息区不重叠），可以互相收发消息；滚动消息时顶部菜单图标不会与消息文字重叠；对方离开后，顶部 `<nav>` 菜单区、输入框与发送按钮播放退场动画（约 `180ms`，结束后节点移除）的同时显示“XXXX 离开了房间”，不得出现先隐藏再延迟显示通知；其他成员全部离开后顶部 `<nav>` 菜单区、输入框与发送按钮再次隐藏，消息区恢复安全区留白且滚动保持贴底。
+2. 同一 URL 在两个浏览器上下文/设备中打开，双方显示“XXXX 加入了房间”系统通知，顶部 `<nav>` 菜单区、输入框与发送按钮通过 anime.js 高度折叠 + 淡入淡出 + 轻位移动画出现（约 `240ms`，无横向滚动、消息区不重叠），可以互相收发消息；滚动消息时顶部菜单图标不会与消息文字重叠；对方离开后，顶部 `<nav>` 菜单区、输入框与发送按钮播放退场动画（约 `180ms`，结束后节点移除）的同时显示“XXXX 离开了房间”，不得出现先隐藏再延迟显示通知；己方尚未被对方阅读的 `sending` / `sent` / `delivered` 非系统消息会同时移除并播放退场动画，已读消息与系统通知保留；对方重新加入后不会留下永远未读的旧消息；其他成员全部离开后顶部 `<nav>` 菜单区、输入框与发送按钮再次隐藏，消息区恢复安全区留白且滚动保持贴底。
 3. 系统通知水平居中、小号弱化文字、无气泡/边框；普通消息左右对齐。
 4. 消息刷新后清空，显示名保持不变；连续刷新同一页面不会产生大量随机名字加入/离开通知（同名在 `8000ms` 内重新加入时撤销短暂出现的离开通知并抑制加入通知）。`sessionStorage` 仅新增 `nihil:session-identity:v1`（随机客户端 ID 与显示名），`localStorage`、`IndexedDB`、Cookie 没有新增数据。
 5. 控制台没有应用错误。
@@ -139,7 +139,7 @@ npm run build
 15. 点击发送按钮（鼠标与触摸）均可发送消息，发送后 `document.activeElement` 仍为输入框 `#chat-message`，移动端软键盘不收起；Enter 发送与 Shift+Enter 换行正常。
 16. 设置“最后 5 条”或“最后 10 条”后，已有消息立即裁剪，新消息仅保留最近 N 条；切换回“不限制”后新消息不再裁剪。
 17. 元素显示与隐藏（顶部 `<nav>`、输入区、消息、错误文本、菜单下拉、状态/设置面板与遮罩）均通过 anime.js 进入/退出动画完成，退出完成后才移除节点；顶部 `<nav>` 与输入区为高度折叠 + 淡入淡出 + 轻位移，主消息区内边距同步过渡；动效轻盈克制、类似 iOS，无强烈弹跳/旋转/闪烁；`prefers-reduced-motion` 下直接显示最终状态且功能正常。
-18. 消息消失动画：阅后即焚到期、“最后 5/10 条”裁剪或设置变化裁剪使消息从状态移除时，先保留节点播放 anime.js 退场动画（透明度 `1 → 0`、高度从实测值折叠到 `0`、轻微上移约 `4px`，约 `220ms`、`outQuad`，存在后续兄弟节点时用负 `marginBottom` 抵消列表 `row-gap`），动画完成后才从 DOM 移除；`prefers-reduced-motion` 下直接移除节点。
+18. 消息消失动画：阅后即焚到期、“最后 5/10 条”裁剪、设置变化裁剪或对方离开导致己方未读消息被移除时，先保留节点播放 anime.js 退场动画（透明度 `1 → 0`、高度从实测值折叠到 `0`、轻微上移约 `4px`，约 `220ms`、`outQuad`，存在后续兄弟节点时用负 `marginBottom` 抵消列表 `row-gap`），动画完成后才从 DOM 移除；`prefers-reduced-motion` 下直接移除节点。
 18. 错误状态只显示一行小号错误文字，不出现卡片或边框。
 19. `GET http://localhost:3003/api/relay` 返回 `{"ok":true,"store":"memory"}`；`POST /api/relay` 返回 426。P2P 正常连接时，Network 中不应出现 `/api/relay` 请求；只有 P2P 失败或 5000ms 宽限后仍无对端时才建立 `/api/relay` WebSocket。
 20. 阻断外部 `wss://`（不要阻断 localhost）后，两个页面在数秒内自动切换到 `/api/relay` WebSocket，仍显示加入/离开通知并可双向收发消息；抓包确认 WebSocket `message` 帧的 `payload` 是密文而不是聊天明文，且没有周期性 HTTP 轮询；房间设置与已读回执控制消息均以 `c.` 前缀密文负载传输。
