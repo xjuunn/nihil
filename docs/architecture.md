@@ -362,12 +362,12 @@ URL 房间规则：
 
 | 文件 | 职责 |
 | --- | --- |
-| `chat/ChatPage.vue` | 页面布局、滚动控制、页面入场动画、错误文本展示、组合组件 |
-| `chat/components/ChatMenu.vue` | 顶部 `<nav>` 区域内的菜单按钮、分享 URL、打开状态面板与设置面板 |
-| `chat/components/StatusPanel.vue` | 状态面板：小屏底部抽屉、大屏居中弹窗，展示连接方式、状态、成员、房间 ID 与中继地址 |
-| `chat/components/RoomSettingsPanel.vue` | 房间设置面板：小屏底部抽屉、大屏居中弹窗，配置阅后即焚与消息数量并同步全房间 |
-| `chat/components/ChatComposer.vue` | 输入框、自适应高度、Enter 发送、Shift+Enter 换行、IME 防误触、发送按钮动画；点击发送按钮不使输入框失焦（不关闭移动端软键盘）；仅在房间内存在其他参与者时由 `ChatPage` 渲染 |
-| `chat/components/ChatMessage.vue` | 单条消息展示与入场动画；普通消息左右对齐，系统通知水平居中，发送方自己的文本消息在成功后显示单/双对钩；根节点带 `data-message-id` 供已读观察使用 |
+| `chat/ChatPage.vue` | 页面布局、滚动控制、页面入场动画、条件元素（顶部 `<nav>`、输入区等）的 anime.js 显示/隐藏动画、错误文本展示、组合组件 |
+| `chat/components/ChatMenu.vue` | 顶部 `<nav>` 区域内的菜单按钮、分享 URL、打开状态面板与设置面板；菜单下拉的显示/隐藏使用 anime.js 动画 |
+| `chat/components/StatusPanel.vue` | 状态面板：小屏底部抽屉、大屏居中弹窗，展示连接方式、状态、成员、房间 ID 与中继地址；显示/隐藏使用 anime.js 动画 |
+| `chat/components/RoomSettingsPanel.vue` | 房间设置面板：小屏底部抽屉、大屏居中弹窗，配置阅后即焚与消息数量并同步全房间；显示/隐藏使用 anime.js 动画 |
+| `chat/components/ChatComposer.vue` | 输入框、自适应高度、Enter 发送、Shift+Enter 换行、IME 防误触、发送按钮动画与显示/隐藏动画；点击发送按钮不使输入框失焦（不关闭移动端软键盘）；仅在房间内存在其他参与者时由 `ChatPage` 渲染 |
+| `chat/components/ChatMessage.vue` | 单条消息展示与入场/退出动画；普通消息左右对齐，系统通知水平居中，发送方自己的文本消息在成功后显示单/双对钩；根节点带 `data-message-id` 供已读观察使用 |
 | `chat/composables/useChat.ts` | 将 `ChatSession` 的状态订阅、生命周期与 `send` / `updateSettings` / `markMessagesRead` 接到 Vue |
 | `chat/composables/useReadReceipts.ts` | 监听页面可见性、窗口焦点与消息可视区域，仅在页面活跃且对方消息或系统通知实际可见时调用 `markMessagesRead` |
 | `chat/composables/useContentProtection.ts` | 全局拦截右键、选中、拖拽、复制/剪切、Ctrl/Cmd+A/C/X 与拖入事件，并在 `selectionchange` 时折叠选区；仅放行带 `data-allow-copy` 的分享复制代理节点 |
@@ -383,7 +383,7 @@ URL 房间规则：
 - 当前消息组件渲染 `message.text` 与发送方状态对钩：系统消息（`kind === 'system'` 或 `author === 'system'`）水平居中、小号弱化文字；普通消息左右对齐；发送方自己的文本消息在 `status` 为 `sent`/`delivered` 时显示单对钩，`read` 时显示双对钩，`sending`/`failed`/`recalled` 不显示；对钩使用低对比 `text-muted`，带 `role="img"` 与 `aria-label="已发送"` / `"已读"`。未来媒体消息、引用、撤回、发送者名称在 UI 层按 `kind` / `sender` / `replyTo` / `status` 分支展示。
 - `useReadReceipts` 负责已读的浏览器活跃与可视判定：`document.visibilityState === 'visible'` 且 `document.hasFocus()` 时，才把位于消息区可视范围内（可见高度不少于 `min(消息高度, 24px)`）的对方消息与系统通知 id 交给 `ChatSession.markMessagesRead(ids)`；系统通知由应用层本地标记已读并参与阅后即焚计时，但不发送已读回执；监听 `visibilitychange`、`focus`、`pageshow`、消息渲染与 IntersectionObserver 变化。页面在后台、失焦、消息不在可视区域时不标记已读、不发送回执、不启动计时。
 - `useContentProtection` 在 `ChatPage` 挂载时向 `document` 注册捕获阶段事件监听，禁止选中、拖拽、复制/剪切、右键菜单与拖入内容；`style.css` 同时以 `user-select: none`、`-webkit-touch-callout: none`、`-webkit-user-drag: none` 禁用浏览器默认选择与拖拽。`ChatMenu` 的“分享”是唯一例外：临时复制节点带 `data-allow-copy`，复制事件被放行。
-- 具体视觉与动效规范见 `docs/design.md`。
+- 具体视觉与动效规范见 `docs/design.md`；所有元素的显示与隐藏都必须使用 anime.js 动画完成，退出动画结束后再移除节点，微动效需轻盈灵动但克制、接近 iOS 效果，并尊重 `prefers-reduced-motion`。
 
 ### 4.5 `apps/web`
 

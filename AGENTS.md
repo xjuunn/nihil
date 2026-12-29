@@ -142,7 +142,7 @@ npm run typecheck -w @nihil/ui
 - 只有发生错误时，才允许在输入区上方显示一行小号错误文字；不要给错误提示加卡片、边框或图标。
 - 占位符 `输入消息` 是输入框的功能性提示，可以保留；不要扩展成提示文案。
 - 颜色只使用 `packages/ui/src/style.css` 中定义的主题 token 或必要的 Tailwind 语义色；不要在组件里硬编码浅色背景。
-- 动画使用 anime.js，保持克制，必须尊重 `prefers-reduced-motion`。不要添加装饰性无限循环动画。
+- 所有元素的显示与隐藏（含条件渲染的顶部 `<nav>`、输入区、消息、错误文本、菜单下拉、状态/设置面板与遮罩）都必须使用 anime.js 动画完成进入与退出，退出动画结束后再移除节点；禁止瞬间切换或仅用 CSS `transition`/`@keyframes` 替代。微动效需轻盈、有灵动性但不过分强烈，接近 iOS 的短促顺滑反馈（小位移、轻缩放、ease-out 曲线，常规元素入场约 `220–380ms`、退场约 `140–220ms`（页面整体入场除外）），不得出现大幅弹跳、旋转、闪烁或夸张形变；必须尊重 `prefers-reduced-motion`，在该模式下直接显示最终状态。不要添加装饰性无限循环动画。
 - 保留必要的无障碍语义：`sr-only` 标签、`aria-label`、`aria-live`、`role="alert"`；菜单按钮与下拉使用 `aria-haspopup`/`aria-expanded`/`role="menu"`，状态面板与设置面板使用 `role="dialog"`/`aria-modal`/`aria-labelledby`，设置面板配置组使用 `role="radiogroup"`/`aria-labelledby`、选项使用 `role="radio"`/`aria-checked`，支持 Escape 关闭并把焦点还给菜单按钮；消息状态对钩使用 `role="img"` 与 `aria-label="已发送"` 或 `"已读"`，其余装饰性图标使用 `aria-hidden="true"`。
 - 设计需求变化时，先同步更新 `docs/design.md` 和本节规则，再改组件。
 
@@ -202,7 +202,7 @@ npm run build
 - 内容保护：消息文本与图片无法被鼠标或触摸选中、拖拽或复制；右键不弹出上下文菜单；Ctrl/Cmd+A/C/X 无效；将文本、图片、文件或链接拖入页面不会插入输入框、打开文件或跳转；输入框仍可正常输入、移动光标、粘贴与发送；右上角菜单“分享”仍可复制当前 URL。
 - 房间设置同步：两个页面使用同一 URL 连接后，任一页面在设置面板中选择阅后即焚或消息数量，另一页面立即同步选中态与消息行为；后加入成员加入后也自动获得当前设置；设置变化会立即裁剪已有消息或重新应用计时（未读己方消息不启动计时）。
 - 设置面板无障碍与交互：`role="dialog"`、`role="radiogroup"`、`role="radio"`、`aria-checked` 语义正确，点击遮罩/关闭按钮/Escape 可关闭，关闭后焦点回到菜单按钮；设置选项无额外说明文案或 Toast。
-- 动画正常结束，`prefers-reduced-motion` 下不依赖动画。
+- 所有元素的显示/隐藏（顶部 `<nav>`、输入区、消息、错误文本、菜单下拉、状态/设置面板与遮罩）均通过 anime.js 进入/退出动画完成，退出动画结束后才移除节点；动效轻盈灵动但克制、接近 iOS 效果，无强烈弹跳/旋转/闪烁；动画正常结束，`prefers-reduced-motion` 下直接显示最终状态且不依赖动画。
 
 如果引入了自动化测试，需在对应 workspace 中提供测试脚本，并更新 `docs/development.md`。
 
@@ -221,4 +221,5 @@ npm run build
 - 禁止在 `sessionStorage` 中保存会话身份键之外的数据，禁止使用 localStorage、IndexedDB 或 Cookie 保存身份/聊天信息。
 - 禁止修改端口后不更新文档。
 - 禁止只改代码不更新文档。
+- 禁止元素的显示/隐藏不使用 anime.js 动画（包括瞬间切换或仅用 CSS `transition`/`@keyframes` 替代）；禁止强烈弹跳、旋转、闪烁等夸张动效。
 - 未经用户明确批准，禁止自动执行 `git push`（或任何向远端推送的操作）；默认只在本地修改与提交，等待用户明确指示后再推送。
