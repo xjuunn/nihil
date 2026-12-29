@@ -66,6 +66,7 @@ function clearPresenceStyles(element: HTMLElement): void {
   element.style.height = ''
   element.style.opacity = ''
   element.style.transform = ''
+  element.style.overflow = ''
   element.style.pointerEvents = ''
 }
 
@@ -109,6 +110,7 @@ function playEnterAnimation(
   const targetHeight = element.getBoundingClientRect().height
   element.style.height = '0px'
   element.style.opacity = '0'
+  element.style.overflow = 'hidden'
   element.style.pointerEvents = ''
   playPresenceAnimation(
     element,
@@ -146,6 +148,7 @@ function playLeaveAnimation(
   const currentHeight = element.getBoundingClientRect().height
   const currentOpacity = Number(window.getComputedStyle(element).opacity)
   element.style.height = `${currentHeight}px`
+  element.style.overflow = 'hidden'
   element.style.pointerEvents = 'none'
   playPresenceAnimation(
     element,
@@ -299,7 +302,7 @@ onUnmounted(() => {
       >
         <nav
           v-if="hasOtherParticipants"
-          class="shrink-0 overflow-hidden"
+          class="shrink-0"
           aria-label="顶部菜单"
         >
           <div class="flex justify-end px-5 pt-[max(1rem,env(safe-area-inset-top))] sm:px-7">
@@ -352,7 +355,7 @@ onUnmounted(() => {
         @enter-cancelled="resetPresenceElement"
         @leave-cancelled="resetPresenceElement"
       >
-        <div v-if="hasOtherParticipants" class="shrink-0 overflow-hidden">
+        <div v-if="hasOtherParticipants" class="shrink-0">
           <ChatComposer :ready="canSend" :send="handleSend" />
         </div>
       </Transition>
