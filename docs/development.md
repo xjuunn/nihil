@@ -128,7 +128,7 @@ npm run build
 8. 打开房间后只有系统通知，没有中心指示灯、空状态或“说点什么吧”等文案。
 9. `prefers-reduced-motion` 下功能正常。
 10. 错误状态只显示一行小号错误文字，不出现卡片或边框。
-11. `GET http://localhost:3003/api/relay` 返回 `{"ok":true,"store":"memory"}`；`POST /api/relay` 的 `poll`、`activate`、`send`、`leave` 流程正常。
+11. `GET http://localhost:3003/api/relay` 返回 `{"ok":true,"store":"memory"}`；`POST /api/relay` 的 `poll`、`activate`、`send`、`leave` 流程正常。P2P 正常连接时，Network 中不应持续出现 `/api/relay` 请求；只有 P2P 失败或 5000ms 宽限后仍无对端时才触发中继探测。
 12. 阻断外部 `wss://`（不要阻断 localhost）后，两个页面在数秒内自动切换到 `/api/relay`，仍显示加入/离开通知并可双向收发消息；抓包确认 `send` 请求体的 `payload` 是密文而不是聊天明文。
 13. 生产/预览环境配置 Upstash/Vercel KV 后，`GET /api/relay` 返回 `{"ok":true,"store":"redis"}`；未配置 KV 返回 503，P2P 仍可工作。模拟阻断公网信令时，Trystero 自身的 WebSocket 网络错误可忽略。
 

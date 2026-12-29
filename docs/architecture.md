@@ -278,9 +278,10 @@ Trystero 接入细节：
 
 自动降级与中继传输：
 
-- `FallbackChatTransport` 组合 `TrysteroChatTransport`（主）与 `RelayChatTransport`（备）。加入时并行初始化：P2P 加入成功后即返回，中继以 `4000ms` 间隔 standby 轮询，便于在 P2P 失败时快速切换。中继初始或后续 poll 失败会继续重试，连续 3 次失败才上报 `relay-failed`。
-- 当 P2P 未出现对端而中继已看到双方时，等待 `5000ms` 宽限期后调用中继 `activate`；P2P 报错或发送失败时立即切换；P2P 在宽限期内出现对端则保持 P2P。
-- 切换到中继后，`ChatSession` 改用中继成员列表，同时离开主传输以释放信令连接；中继模式下以 `1000ms` 间隔轮询。
+- `FallbackChatTransport` 组合 `TrysteroChatTransport`（主）与 `RelayChatTransport`（备）。默认只加入 P2P，不请求 `/api/relay`；P2P 加入成功且已有对端时保持纯 P2P。
+- P2P 加入失败、报错或 `5000ms` 宽限期后仍无 P2P 对端时，才懒加载 `RelayChatTransport.join()`；中继以 `4000ms` 间隔 standby 轮询，看到中继对端后调用 `activate` 并 `adoptRelay()`。P2P 对端在宽限期内出现则取消中继探测。
+- P2P 正常时不会仅凭服务端 `mode: 'relay'` 切换到中继，也不会每秒轮询；只有真正切换到中继后才以 `1000ms` 间隔轮询。中继初始或后续 poll 失败会继续重试，连续 3 次失败才上报 `relay-failed`。
+- 切换到中继后，`ChatSession` 改用中继成员列表，同时离开主传输以释放信令连接。
 - 可降级错误（`relay-failed`、`peer-connect-failed`、`identity-failed` 等）在备用通道可用时被吞掉；切换失败且没有 P2P 对端时上报 `relay-failed`。`decrypt-failed`、`encryption-failed`、`room-full`、`password-required`、`invalid-room`、`send-failed` 不触发降级。
 - `/api/relay` 不可用不影响 P2P；Vercel 生产/预览环境未配置 KV 时返回 503。
 
@@ -376,10 +377,11 @@ Vite 配置：
   → 挂载 ChatPage
   → useChat onMounted：订阅状态，调用 session.connect()
   → FallbackChatTransport.join(room, handlers)
-      → 并行调用 TrysteroChatTransport.join() 与 RelayChatTransport.join()
+      → 先只调用 TrysteroChatTransport.join()
       → Trystero: joinRoom({ appId, identity: 'none', password, relayConfig }, room.id)，订阅事件并 await room.ready，广播 presence
-      → 中继: 派生哈希房间 ID，POST poll 注册成员（携带 clientId 与 displayName）并开始 standby 轮询
-      → P2P 加入成功即返回；中继初始 poll 失败自动重试，不阻塞 P2P
+      → P2P 加入成功即返回；若出现对端则保持纯 P2P，不请求中继
+      → 若 P2P 失败/报错或 5000ms 后仍无对端：懒加载 RelayChatTransport.join()
+          → 派生哈希房间 ID，POST poll 注册成员（携带 clientId 与 displayName）并开始 standby 轮询
   → ChatSession 状态：connecting → waiting（无对端）
   → 追加本地系统消息“你加入了房间”
   → 若已有其他成员，追加“XXXX 加入了房间”
@@ -437,16 +439,16 @@ Trystero action.onMessage(wire) 或 RelayChatTransport 轮询到 messages
 
 ```text
 Trystero room.ready 成功，但信令不可用或 P2P 未建立
+  → P2P 健康时不请求中继；5000ms 宽限期后仍无 P2P 对端才懒加载 RelayChatTransport
   → RelayChatTransport 以 4s 间隔 standby poll，中继成员列表包含双方
-  → FallbackChatTransport 等待 5s 宽限期，P2P 仍无对端
-  → RelayChatTransport.activate()：POST /api/relay { action: 'activate' }
+  → 中继看到对端后调用 activate()：POST /api/relay { action: 'activate' }
   → 服务端为房间写入 relay 模式（TTL 600s）
-  → 本端立即 adoptRelay()；对端在下一次 poll 看到 mode: 'relay' 后 adoptRelay()
+  → 本端 adoptRelay()；对端在自身中继 poll 看到对端后同样 activate/adoptRelay
   → ChatSession.onParticipantsChange(中继成员) 生成加入通知
   → Fallback 离开主传输；后续消息经 /api/relay 轮询与密文收发
 ```
 
-中继模式由任意一方激活后对整个（哈希）房间生效；双方都使用同一原始房间链接，因此派生出相同密钥与中继房间 ID。模式过期前轮询会续期；双方都离开后房间状态自动清理。
+中继模式由任意一方激活后对整个（哈希）房间生效；双方都使用同一原始房间链接，因此派生出相同密钥与中继房间 ID。模式过期前轮询会续期；双方都离开后房间状态自动清理。P2P 正常的页面不会仅因服务端残留 `mode: 'relay'` 就切换到中继，从而避免打开页面后每秒请求 `/api/relay`。
 
 ## 6. 未来功能适配表
 
@@ -459,7 +461,7 @@ Trystero room.ready 成功，但信令不可用或 P2P 未建立
 | 系统通知 / 显示名 / 改名 | `MessageKind 'system'`、`author 'system'`、`createDefaultDisplayName`、`Participant.displayName` | 当前由 `ChatSession` 本地生成加入/离开通知，按显示名去重并延迟确认离开；改名功能通过更新 `Participant.displayName` 并同步成员/消息载荷实现 |
 | 图片 / 视频 / 语音 / 文件 / 表情 | `MessageKind`、`MessageAttachment`、`ChatPayload.attachment`、`parseChatPayload` | 定义媒体上传/下载端口（二进制传输），在基础设施实现加密分片传输；UI 按 `kind` 渲染对应组件 |
 | 发送前加密 / 接收后解密 | `MessageCipher` 端口、`CipherContext { roomId, password? }`、`WebCryptoMessageCipher` | 已由 `WebCryptoMessageCipher` 实现并注入 P2P 与中继传输；后续媒体二进制复用同一 cipher |
-| P2P 失败自动降级 | `FallbackChatTransport`、`RelayChatTransport`、`apps/web/server/relay.ts` | 已实现 standby 轮询、宽限切换与中继激活；后续新增协议动作时同步更新客户端、服务端与文档 |
+| P2P 失败自动降级 | `FallbackChatTransport`、`RelayChatTransport`、`apps/web/server/relay.ts` | 已实现懒加载中继、standby 轮询、宽限切换与中继激活；P2P 正常时不请求中继；后续新增协议动作时同步更新客户端、服务端与文档 |
 | 房间密码 / 进入前输入密码 | `ChatRoom.password`、`RoomPolicy.passwordRequired`、`ChatErrorCode 'password-required'` | 应用入口增加密码门控流程，创建带密码的 `ChatRoom`；Trystero 已支持 `password` 参数；UI 增加进入前密码页/弹层时需同步更新设计文档 |
 | 不缓存聊天痕迹 | 消息只在 `ChatSession` 内存数组；`retention` 可限制数量/TTL | 除 `sessionStorage` 的会话身份键（随机客户端 ID 与显示名）外，不写入 localStorage/IndexedDB；加密、消息与媒体缓存同样只能存在内存中 |
 | 语音 / 视频通话 | 建议新增独立 `CallTransport` 领域端口，不要污染 `ChatTransport` | 在基础设施用 Trystero `addStream` / `onPeerStream` 实现；在应用层新增 `CallSession`；UI 后续接入 |
