@@ -6,7 +6,6 @@ import type { ChatMessage as ChatMessageModel } from '@nihil/domain'
 import ChatComposer from './components/ChatComposer.vue'
 import ChatMessage from './components/ChatMessage.vue'
 import { useChat } from './composables/useChat'
-import { useContentProtection } from './composables/useContentProtection'
 import { useReadReceipts } from './composables/useReadReceipts'
 import { useVisualViewport } from './composables/useVisualViewport'
 import { formatChatError } from './errorMessage'
@@ -22,7 +21,6 @@ const renderedMessages = ref<ChatMessageModel[]>([])
 const leavingMessageIds = ref<Set<string>>(new Set())
 
 useReadReceipts(scroller, () => state.value.messages, markMessagesRead)
-useContentProtection()
 
 const canSend = computed(
   () => state.value.status === 'connected' || state.value.status === 'locked',

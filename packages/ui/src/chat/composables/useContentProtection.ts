@@ -9,9 +9,13 @@ const BLOCKED_EVENTS = [
   'drop',
   'copy',
   'cut',
+  'gesturestart',
+  'gesturechange',
+  'gestureend',
 ] as const
 
 const CLIPBOARD_PROXY_EVENTS = new Set<Event['type']>(['selectstart', 'copy', 'cut'])
+const ZOOM_KEYS = new Set(['+', '-', '=', '0'])
 
 export function useContentProtection() {
   function isClipboardProxy(target: EventTarget | null): boolean {
@@ -23,10 +27,20 @@ export function useContentProtection() {
     event.preventDefault()
   }
 
+  function handleWheel(event: WheelEvent): void {
+    if (event.ctrlKey) event.preventDefault()
+  }
+
+  function handleTouchMove(event: TouchEvent): void {
+    if (event.touches.length > 1) event.preventDefault()
+  }
+
   function handleKeydown(event: KeyboardEvent): void {
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return
     const key = event.key.toLowerCase()
-    if (key === 'a' || key === 'c' || key === 'x') event.preventDefault()
+    if (key === 'a' || key === 'c' || key === 'x' || ZOOM_KEYS.has(key)) {
+      event.preventDefault()
+    }
   }
 
   function handleBeforeInput(event: InputEvent): void {
@@ -55,6 +69,8 @@ export function useContentProtection() {
     for (const type of BLOCKED_EVENTS) {
       document.addEventListener(type, handleEvent, { capture: true })
     }
+    document.addEventListener('wheel', handleWheel, { capture: true, passive: false })
+    document.addEventListener('touchmove', handleTouchMove, { capture: true, passive: false })
     document.addEventListener('keydown', handleKeydown, { capture: true })
     document.addEventListener('beforeinput', handleBeforeInput, { capture: true })
     document.addEventListener('selectionchange', handleSelectionChange)
@@ -64,6 +80,8 @@ export function useContentProtection() {
     for (const type of BLOCKED_EVENTS) {
       document.removeEventListener(type, handleEvent, { capture: true })
     }
+    document.removeEventListener('wheel', handleWheel, { capture: true })
+    document.removeEventListener('touchmove', handleTouchMove, { capture: true })
     document.removeEventListener('keydown', handleKeydown, { capture: true })
     document.removeEventListener('beforeinput', handleBeforeInput, { capture: true })
     document.removeEventListener('selectionchange', handleSelectionChange)

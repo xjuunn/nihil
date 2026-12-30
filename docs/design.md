@@ -35,8 +35,8 @@
 ### 3.1 首页 `/`
 
 - 页面容器固定贴合可视视口（`visualViewport`），内容列最大宽度 `max-w-md` 水平居中、顶部对齐，顶部保留固定空白距离（约 `3rem`，安全区更大时取安全区），可纵向滚动；移动端左右内边距 `px-5`，桌面端 `sm:px-6`。
-- 顶部显示当前用户名字：小号弱化标签“当前名字” + 较大字号名字；名字旁有编辑图标按钮，点击后原地切换为输入框 + “保存”“取消”按钮（支持 Enter 保存、Escape 取消）。名字默认由会话级随机 ID 生成 4 位字符，可在首页修改并写入 `sessionStorage` 身份键；输入框字号不小于 `16px`。
-- 下方为两列网格（`grid-cols-2`）入口卡片，当前包含“创建房间”与“加入房间”，后续功能直接追加到网格中。每张卡片：圆角大表面（`rounded-3xl bg-panel`）、顶部圆角图标容器（`size-11 rounded-2xl bg-ink/10`）内放合适图标、下方功能标题与小号弱化说明。卡片无边框、无阴影，悬停/按压使用轻量 `transition` 与轻微缩放。
+- 顶部显示当前用户名字：小号弱化标签“当前名字” + 较大字号名字；名字旁有编辑图标按钮，点击后在固定高度容器内以 anime.js 淡入 + 轻位移过渡切换为输入框 + “保存”“取消”按钮（支持 Enter 保存、Escape 取消），切换不改变头部高度，避免下方入口卡片位移。名字默认由会话级随机 ID 生成 4 位字符，可在首页修改并写入 `sessionStorage` 身份键；输入框字号不小于 `16px`。
+- 下方为纵向单列入口卡片（当前仅“创建房间”与“加入房间”两项，整屏主要区域由两张等高大卡片填满，`flex-1` + `gap-4`）。每张卡片：大圆角表面（`rounded-[28px] bg-panel`，无边框/阴影），右上角箭头、垂直居中的大图标容器（`size-16 rounded-[20px] bg-ink/10`）与标题（`text-2xl`）/弱化说明，右下角叠加大尺寸低对比图标水印（`text-ink/[0.06]`，`aria-hidden`）填充留白；悬停时箭头轻移、表面变亮，按压轻微缩放。
 - 创建房间抽屉与加入房间抽屉：小屏从底部滑出的抽屉，大屏居中弹窗，带半透明遮罩；使用 `--color-panel`，无边框、无阴影、无分隔线；小屏抽屉底部保留较宽空白（约 `3rem`，安全区更大时取安全区）避免内容贴近屏幕底部，大屏弹窗使用均匀内边距（约 `1.5rem`）不再额外加底部距离。
 
 ### 3.2 聊天页 `/room/<房间ID>`
@@ -133,8 +133,8 @@
 
 ### 4.7 内容保护
 
-- 全局禁止选中、拖拽、复制或剪切任何图片、文本等页面内容：`html` 与所有元素使用 `user-select: none` / `-webkit-user-select: none`，`img`、`a`、`svg` 使用 `-webkit-user-drag: none`，并设置 `-webkit-touch-callout: none` 禁用移动端长按菜单。
-- 全局拦截 `contextmenu`（右键与长按菜单）、`selectstart`、`dragstart`、`dragenter`、`dragover`、`drop`、`copy`、`cut`、Ctrl/Cmd+A/C/X 与 `beforeinput` 的 `insertFromDrop`；`selectionchange` 会将文档与输入框中的非空选区折叠为光标。
+- 全局所有页面（首页与聊天页）禁止选中、拖拽、复制或剪切任何图片、文本等页面内容：`html` 与所有元素使用 `user-select: none` / `-webkit-user-select: none`，`img`、`a`、`svg` 使用 `-webkit-user-drag: none`，并设置 `-webkit-touch-callout: none` 禁用移动端长按菜单。
+- 全局拦截 `contextmenu`（右键与长按菜单）、`selectstart`、`dragstart`、`dragenter`、`dragover`、`drop`、`copy`、`cut`、Ctrl/Cmd+A/C/X、`beforeinput` 的 `insertFromDrop`；`selectionchange` 会将文档与输入框中的非空选区折叠为光标。禁止页面缩放：viewport 设置 `maximum-scale=1.0, user-scalable=no`，并拦截 `wheel`（`ctrlKey`）、Safari `gesturestart/change/end`、多指 `touchmove` 以及 Ctrl/Cmd+`+/-/0`；`html` 使用 `touch-action: manipulation` 与 `-webkit-text-size-adjust: 100%`。
 - 禁止将任何文件、图片、文本或链接拖拽进页面，不得插入输入框、打开文件或跳转；输入框仍须可正常输入、移动光标、粘贴与发送。
 - 不新增任何可见提示文案或 Toast；内容保护仅通过样式与事件拦截实现。
 

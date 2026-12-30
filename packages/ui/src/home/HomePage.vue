@@ -36,6 +36,51 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
+function animateNameEnter(element: Element, done: () => void): void {
+  if (!(element instanceof HTMLElement)) {
+    done()
+    return
+  }
+  if (prefersReducedMotion()) {
+    element.style.opacity = '1'
+    done()
+    return
+  }
+
+  element.style.opacity = '0'
+  element.style.transform = 'translateX(6px)'
+  animate(element, {
+    opacity: [0, 1],
+    translateX: [6, 0],
+    duration: 240,
+    ease: 'outExpo',
+    onComplete: () => {
+      element.style.opacity = ''
+      element.style.transform = ''
+      done()
+    },
+  })
+}
+
+function animateNameLeave(element: Element, done: () => void): void {
+  if (!(element instanceof HTMLElement)) {
+    done()
+    return
+  }
+  if (prefersReducedMotion()) {
+    done()
+    return
+  }
+
+  animate(element, {
+    opacity: [1, 0],
+    translateX: [0, -6],
+    duration: 140,
+    ease: 'inQuad',
+    onComplete: done,
+  })
+}
+
 function startEditName(): void {
   nameDraft.value = props.displayName
   editingName.value = true
@@ -92,10 +137,16 @@ onMounted(() => {
     <div
       class="scrollbar-none flex h-full w-full max-w-md flex-col overflow-y-auto px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(3rem,env(safe-area-inset-top))] sm:px-6"
     >
-      <div class="flex flex-col">
+      <div class="flex min-h-0 flex-1 flex-col">
         <header>
           <p class="text-xs text-muted">当前名字</p>
-          <div v-if="!editingName" class="mt-1 flex items-center gap-1">
+          <div class="relative mt-1 h-12">
+            <Transition
+              :css="false"
+              @enter="animateNameEnter"
+              @leave="animateNameLeave"
+            >
+              <div v-if="!editingName" class="absolute inset-0 flex items-center gap-1">
             <span class="truncate text-2xl font-medium text-ink">{{ displayName }}</span>
             <button
               type="button"
@@ -117,8 +168,12 @@ onMounted(() => {
                 <path d="M13.5 6.5l4 4" />
               </svg>
             </button>
-          </div>
-          <form v-else class="mt-1 flex items-center gap-2" @submit.prevent="saveName">
+            </div>
+              <form
+                v-else
+                class="absolute inset-0 flex items-center gap-2"
+                @submit.prevent="saveName"
+              >
             <label class="sr-only" for="home-display-name">名字</label>
             <input
               id="home-display-name"
@@ -144,64 +199,143 @@ onMounted(() => {
             >
               取消
             </button>
-          </form>
+              </form>
+            </Transition>
+          </div>
         </header>
 
-        <div class="mt-8 grid grid-cols-2 gap-3 sm:gap-4">
+        <div class="mt-6 flex min-h-0 flex-1 flex-col gap-4">
           <button
             type="button"
-            class="group flex flex-col items-start gap-3 rounded-3xl bg-panel p-4 text-left transition duration-200 hover:bg-ink/5 active:scale-[0.98] sm:p-5"
+            class="group relative flex min-h-44 flex-1 flex-col overflow-hidden rounded-[28px] bg-panel p-6 text-left transition duration-200 hover:bg-ink/5 active:scale-[0.99] sm:p-7"
             @click="createOpen = true"
           >
             <span
-              class="grid size-11 place-items-center rounded-2xl bg-ink/10 text-ink transition group-hover:bg-ink/15"
+              aria-hidden="true"
+              class="pointer-events-none absolute -bottom-10 -right-10 size-48 text-ink/[0.06]"
             >
               <svg
                 viewBox="0 0 24 24"
-                class="size-5"
+                class="size-full"
                 fill="none"
                 stroke="currentColor"
-                stroke-width="2"
+                stroke-width="1.2"
                 stroke-linecap="round"
                 stroke-linejoin="round"
-                aria-hidden="true"
               >
                 <path d="M12 5v14" />
                 <path d="M5 12h14" />
               </svg>
             </span>
-            <span class="flex flex-col gap-1">
-              <span class="text-sm font-medium text-ink">创建房间</span>
-              <span class="text-xs leading-relaxed text-muted">设置密码与消息规则</span>
+            <span class="relative z-10 flex w-full justify-end">
+              <span
+                class="text-muted transition duration-200 group-hover:translate-x-0.5 group-hover:text-ink"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  class="size-5"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M5 12h14" />
+                  <path d="m13 6 6 6-6 6" />
+                </svg>
+              </span>
+            </span>
+            <span class="relative z-10 my-auto flex flex-col items-start gap-4">
+              <span
+                class="grid size-16 place-items-center rounded-[20px] bg-ink/10 text-ink transition group-hover:bg-ink/15"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  class="size-7"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 5v14" />
+                  <path d="M5 12h14" />
+                </svg>
+              </span>
+              <span class="flex flex-col gap-1.5">
+                <span class="text-2xl font-medium text-ink">创建房间</span>
+                <span class="text-sm leading-relaxed text-muted">设置密码、阅后即焚与人数限制</span>
+              </span>
             </span>
           </button>
 
           <button
             type="button"
-            class="group flex flex-col items-start gap-3 rounded-3xl bg-panel p-4 text-left transition duration-200 hover:bg-ink/5 active:scale-[0.98] sm:p-5"
+            class="group relative flex min-h-44 flex-1 flex-col overflow-hidden rounded-[28px] bg-panel p-6 text-left transition duration-200 hover:bg-ink/5 active:scale-[0.99] sm:p-7"
             @click="joinOpen = true"
           >
             <span
-              class="grid size-11 place-items-center rounded-2xl bg-ink/10 text-ink transition group-hover:bg-ink/15"
+              aria-hidden="true"
+              class="pointer-events-none absolute -bottom-10 -right-10 size-48 text-ink/[0.06]"
             >
               <svg
                 viewBox="0 0 24 24"
-                class="size-5"
+                class="size-full"
                 fill="none"
                 stroke="currentColor"
-                stroke-width="2"
+                stroke-width="1.2"
                 stroke-linecap="round"
                 stroke-linejoin="round"
-                aria-hidden="true"
               >
                 <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
                 <path d="M10 17l5-5-5-5" />
                 <path d="M15 12H3" />
               </svg>
             </span>
-            <span class="flex flex-col gap-1">
-              <span class="text-sm font-medium text-ink">加入房间</span>
-              <span class="text-xs leading-relaxed text-muted">输入房间 ID</span>
+            <span class="relative z-10 flex w-full justify-end">
+              <span
+                class="text-muted transition duration-200 group-hover:translate-x-0.5 group-hover:text-ink"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  class="size-5"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M5 12h14" />
+                  <path d="m13 6 6 6-6 6" />
+                </svg>
+              </span>
+            </span>
+            <span class="relative z-10 my-auto flex flex-col items-start gap-4">
+              <span
+                class="grid size-16 place-items-center rounded-[20px] bg-ink/10 text-ink transition group-hover:bg-ink/15"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  class="size-7"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+                  <path d="M10 17l5-5-5-5" />
+                  <path d="M15 12H3" />
+                </svg>
+              </span>
+              <span class="flex flex-col gap-1.5">
+                <span class="text-2xl font-medium text-ink">加入房间</span>
+                <span class="text-sm leading-relaxed text-muted">输入房间 ID 或链接</span>
+              </span>
             </span>
           </button>
         </div>

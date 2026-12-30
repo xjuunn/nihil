@@ -13,7 +13,7 @@ import {
   updateSessionIdentityDisplayName,
   WebCryptoMessageCipher,
 } from '@nihil/infrastructure'
-import { ChatPage, HomePage } from '@nihil/ui'
+import { ChatPage, HomePage, useContentProtection } from '@nihil/ui'
 
 type Route = { readonly name: 'home' } | { readonly name: 'room'; readonly roomId: string }
 
@@ -25,6 +25,8 @@ const session = shallowRef<ChatSession | null>(null)
 const displayName = shallowRef(identity.displayName)
 const pendingPasswords = new Map<string, string>()
 let activeRoomId: string | null = null
+
+useContentProtection()
 
 function readRoute(): Route {
   const roomId = readRoomIdFromPath(window.location.pathname)
