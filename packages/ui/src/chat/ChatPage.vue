@@ -33,11 +33,23 @@ const hasOtherParticipants = computed(() =>
 const showComposer = computed(
   () => hasOtherParticipants.value || state.value.status === 'locked',
 )
+const showAloneState = computed(() => state.value.status === 'waiting')
+const aloneConfigText = computed(() => {
+  const parts: string[] = []
+  const burnAfterReadMs = state.value.settings.burnAfterReadMs
+  parts.push(`阅后即焚 ${burnAfterReadMs !== undefined ? `${burnAfterReadMs / 1000} 秒` : '关闭'}`)
+  const maxMessages = state.value.settings.maxMessages
+  parts.push(`显示消息数量 ${maxMessages !== undefined ? `${maxMessages} 条` : '不限制'}`)
+  parts.push(state.value.lock ? '已加密' : '未加密')
+  return parts.join(' · ')
+})
 const errorMessage = computed(() =>
   state.value.status === 'error' && state.value.error
     ? formatChatError(state.value.error)
     : null,
 )
+const copiedRoomId = ref(false)
+let copyTimer: number | null = null
 
 type PresenceAnimationParams = Parameters<typeof animate>[1]
 type PaddingSnapshot = { top: string; bottom: string }
@@ -256,6 +268,96 @@ function animateComposerLeave(element: Element, done: () => void): void {
   playLeaveAnimation(element, done, { toY: 4, duration: 180 })
 }
 
+function fallbackCopy(text: string): boolean {
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.setAttribute('readonly', '')
+  textarea.setAttribute('data-allow-copy', '')
+  textarea.style.position = 'fixed'
+  textarea.style.opacity = '0'
+  document.body.appendChild(textarea)
+  textarea.select()
+
+  let copied = false
+  try {
+    copied = document.execCommand('copy')
+  } catch {
+    copied = false
+  }
+  textarea.remove()
+  return copied
+}
+
+async function copyRoomId(): Promise<void> {
+  const text = state.value.roomId
+  let copied = false
+  try {
+    await navigator.clipboard.writeText(text)
+    copied = true
+  } catch {
+    copied = fallbackCopy(text)
+  }
+  if (!copied) return
+
+  copiedRoomId.value = true
+  if (copyTimer !== null) window.clearTimeout(copyTimer)
+  copyTimer = window.setTimeout(() => {
+    copiedRoomId.value = false
+  }, 1200)
+}
+
+function animateAloneEnter(element: Element, done: () => void): void {
+  if (!(element instanceof HTMLElement)) {
+    done()
+    return
+  }
+  cancelPresenceAnimation(element)
+  if (prefersReducedMotion()) {
+    clearPresenceStyles(element)
+    done()
+    return
+  }
+
+  element.style.opacity = '0'
+  element.style.transform = 'translateY(8px)'
+  playPresenceAnimation(
+    element,
+    {
+      opacity: [0, 1],
+      translateY: [8, 0],
+      duration: 360,
+      ease: 'outExpo',
+    },
+    () => {
+      clearPresenceStyles(element)
+      done()
+    },
+  )
+}
+
+function animateAloneLeave(element: Element, done: () => void): void {
+  if (!(element instanceof HTMLElement)) {
+    done()
+    return
+  }
+  cancelPresenceAnimation(element)
+  if (prefersReducedMotion()) {
+    done()
+    return
+  }
+
+  playPresenceAnimation(
+    element,
+    {
+      opacity: [1, 0],
+      translateY: [0, -4],
+      duration: 180,
+      ease: 'inQuad',
+    },
+    done,
+  )
+}
+
 async function handleSend(text: string): Promise<boolean> {
   const sent = await sendMessage(text)
   if (!sent) return false
@@ -321,6 +423,7 @@ onMounted(() => {
 onUnmounted(() => {
   mainPaddingAnimation?.cancel()
   mainPaddingAnimation = null
+  if (copyTimer !== null) window.clearTimeout(copyTimer)
   const element = scroller.value
   if (!element) return
   element.style.paddingTop = ''
@@ -337,12 +440,51 @@ onUnmounted(() => {
     <div class="relative flex h-full w-full max-w-2xl flex-col">
       <main
         ref="scroller"
-        class="scrollbar-none flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 pt-[max(1rem,env(safe-area-inset-top))] sm:px-7"
+        class="scrollbar-none relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 pt-[max(1rem,env(safe-area-inset-top))] sm:px-7"
         :class="showComposer ? '' : 'pb-[max(1rem,env(safe-area-inset-bottom))]'"
         aria-label="聊天记录"
       >
+        <Transition
+          :css="false"
+          @enter="animateAloneEnter"
+          @leave="animateAloneLeave"
+          @enter-cancelled="resetPresenceElement"
+          @leave-cancelled="resetPresenceElement"
+        >
+          <section
+            v-if="showAloneState"
+            class="absolute inset-0 z-10 flex flex-col items-center justify-center px-2 pb-[15vh] text-center"
+            aria-label="房间信息"
+          >
+            <p class="text-xs leading-relaxed text-muted">{{ aloneConfigText }}</p>
+            <p class="mt-2 max-w-full break-all font-mono text-xs text-muted/70">
+              {{ state.roomId }}
+            </p>
+            <button
+              type="button"
+              class="mt-5 inline-flex items-center gap-2 rounded-full bg-panel px-5 py-3 text-sm font-medium text-ink transition hover:bg-ink/10 active:scale-95"
+              @click="copyRoomId"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                class="size-4"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="9" y="9" width="11" height="11" rx="2" />
+                <path d="M5 15V6a2 2 0 0 1 2-2h9" />
+              </svg>
+              {{ copiedRoomId ? '已复制' : '复制房间 ID' }}
+            </button>
+          </section>
+        </Transition>
+
         <ol
-          v-if="renderedMessages.length"
+          v-if="!showAloneState && renderedMessages.length"
           class="mt-auto flex flex-col gap-2.5 pb-2"
           aria-live="polite"
           aria-relevant="additions"

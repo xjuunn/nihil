@@ -124,8 +124,9 @@ export class ChatSession {
     }
 
     const lock = config?.lock ?? null
+    if (lock) this.update({ lock })
     if (lock && !this.room.password) {
-      this.update({ lock, locked: true, status: 'locked' })
+      this.update({ locked: true, status: 'locked' })
       this.appendSystemMessage('该房间已加密，请输入房间密码')
       return
     }
@@ -274,7 +275,7 @@ export class ChatSession {
   }
 
   private async unlockAndJoin(): Promise<void> {
-    this.update({ locked: false, lock: null, status: 'connecting', error: null })
+    this.update({ locked: false, status: 'connecting', error: null })
     await this.joinTransport()
   }
 

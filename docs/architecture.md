@@ -404,7 +404,7 @@ URL 房间规则：
 - 消息数量变化后自动滚动到底部。
 - `ChatPage` 维护 `renderedMessages` 与 `leavingMessageIds`：当 `ChatSession` 从 `state.messages` 移除消息（阅后即焚到期、`maxMessages` 裁剪或设置变化裁剪）时，先把该消息标记为 `leaving` 并保留在 `renderedMessages`，由 `ChatMessage` 播放退场动画（透明度 `1 → 0`、高度折叠到 `0`、轻微上移约 `4px`，约 `220ms`、`outQuad`，存在后续节点时用负 `marginBottom` 抵消列表 `row-gap`），动画完成后通过 `exitComplete` 事件从 `renderedMessages` 移除；`prefers-reduced-motion` 下直接触发 `exitComplete` 移除节点。
 - 输入区随 `showComposer`（存在其他参与者或 `locked`）条件渲染，使用 `<Transition :css="false">` 的 `@enter` / `@leave` 钩子调用 anime.js：`height` 从 `0` 展开到实测高度或折叠回 `0`，配合透明度与 `±4–6px` 位移；动画期间同步过渡消息区底部内边距并保持滚动贴底，结束后清理内联样式并移除节点；`prefers-reduced-motion` 下跳过动画直接切换。
-- 页面只有消息区（含系统通知）、输入区（存在其他参与者或 `locked` 时显示）、错误文本（仅错误时显示）；不包含顶部菜单、状态面板、设置面板或加密面板。房间内只有自己且未锁定时隐藏输入框与发送按钮，消息区保留底部安全区留白。
+- 页面只有消息区（含系统通知）、房间信息区（仅 `waiting` 即只有自己且未锁定时显示：灰色配置文字、房间 ID 与“复制房间 ID”按钮）、输入区（存在其他参与者或 `locked` 时显示）、错误文本（仅错误时显示）；不包含顶部菜单、状态面板、设置面板或加密面板。房间内只有自己且未锁定时隐藏输入框与发送按钮，消息区保留底部安全区留白；有其他人加入时隐藏房间信息并显示聊天记录。
 - 房间处于 `locked` 状态时，输入框占位符变为“输入房间密码”，发送的内容被 `ChatSession` 当作密码校验而不是聊天消息。
 - 当前没有页眉、常驻状态栏、空状态、中心指示灯、常驻复制按钮、消息气泡、时间戳、分隔线或提示文案；系统通知与首页抽屉内功能性文案是唯一允许的提示性文本。
 - 当前消息组件渲染 `message.text` 与发送方状态对钩：系统消息（`kind === 'system'` 或 `author === 'system'`）水平居中、小号弱化文字；普通消息左右对齐；仅当消息是 `renderedMessages` 最后一条时由 `ChatPage` 传入 `showReceipt: true`，发送方自己的文本消息在 `status` 为 `sent`/`delivered` 时显示单对钩，`read` 时显示双对钩，`sending`/`failed`/`recalled` 不显示；其余消息不显示对钩；对钩使用小号半透明 `text-muted opacity-60`，带 `role="img"` 与 `aria-label="已发送"` / `"已读"`。未来媒体消息、引用、撤回、发送者名称在 UI 层按 `kind` / `sender` / `replyTo` / `status` 分支展示。
