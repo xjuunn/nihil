@@ -21,12 +21,48 @@ npm install
 | `npm run preview` | 预览 Web 端构建产物，端口 `3003` |
 | `npm run typecheck` | 运行所有 workspace 的类型检查 |
 | `npm run dev -w @nihil/web` | 单独启动 Web 端 |
+| `npm run tauri:dev` | 启动 Tauri 2 桌面端开发模式（自动启动 Web 前端） |
+| `npm run tauri:build` | 构建 Tauri 2 桌面端安装包 |
+| `npm run dev -w @nihil/tauri` | 等价于 `tauri dev` |
+| `npm run build -w @nihil/tauri` | 等价于 `tauri build` |
 | `npm run typecheck -w @nihil/domain` | 单独检查领域包 |
 | `npm run typecheck -w @nihil/application` | 单独检查应用包 |
 | `npm run typecheck -w @nihil/infrastructure` | 单独检查基础设施包 |
 | `npm run typecheck -w @nihil/ui` | 单独检查 UI 包 |
 
 端口配置位于 `apps/web/vite.config.ts` 的 `server.port` 和 `preview.port`，均启用 `strictPort`。修改端口必须同步更新文档。
+
+### 2.1 Tauri 2 原生端（桌面 + 移动端）
+
+`apps/tauri` 是 Tauri 2 原生壳，复用 `apps/web` 构建产物：
+
+- 桌面开发：`npm run tauri:dev`（`tauri dev` 会执行 `beforeDevCommand` 启动 Web 前端并连接 `http://localhost:3003`）。
+- 桌面构建：`npm run tauri:build`（先执行 `beforeBuildCommand` 构建 Web 端到 `apps/web/dist`，再编译 Rust 并打包）。
+- 前置依赖：Rust 工具链（`rustc`/`cargo`）；macOS 需 Xcode Command Line Tools；Windows 需 WebView2；Linux 需 WebKitGTK 等系统依赖。
+- 移动端：
+  - iOS：`npm run ios:init -w @nihil/tauri`（生成 `src-tauri/gen/apple` Xcode 工程，需要 Xcode 与 CocoaPods）；`npm run ios:dev -w @nihil/tauri`。
+  - Android：需先安装 Android SDK/NDK 并设置 `ANDROID_HOME`、`NDK_HOME`；再运行 `npm run android:init -w @nihil/tauri` 生成 `src-tauri/gen/android`；`npm run android:dev -w @nihil/tauri`。
+- 平台适配：
+  - Tauri 运行时通过 hash 路由（`#/room/<房间ID>`）避免 WebView reload 404；Web 仍使用 `/room/<房间ID>` 路径路由。
+  - 中继端点由 `apps/web/src/platform.ts` 的 `resolveRelayEndpoint()` 解析：Web 与 Tauri 开发模式为同源 `/api/relay`；Tauri 生产构建默认为 `https://nihil.vercel.app/api/relay`，可用 `VITE_RELAY_ENDPOINT` 覆盖为实际部署地址。
+  - `tauri.conf.json` 的 `app.security.csp` 保持 `null`，以允许连接远程 relay 与 Nostr 中继。
+- 图标：`tauri icon ../web/public/favicon.svg -o src-tauri/icons`（在 `apps/tauri` 下执行）生成各平台图标；图标源为 Phosphor Icons 的 ghost 图形（MIT License），叠加在深色圆角背景上。
+- macOS 使用 ad-hoc 签名（`bundle.macOS.signingIdentity: "-"`），避免 Apple Silicon 下载后提示已损坏；正式分发可替换为开发者证书并配置公证。
+
+### 2.2 GitHub Actions 自动发布（Tag 触发）
+
+工作流位于 `.github/workflows/release.yml`，由推送 `v*` 标签触发（例如 `v0.1.0`）：
+
+- **verify**：校验标签格式 `vX.Y.Z` 且与 `apps/tauri/src-tauri/tauri.conf.json` 的 `version` 一致；执行 `npm ci` 与 `npm run typecheck`。
+- **desktop**（矩阵）：`macos-latest` 构建 `aarch64-apple-darwin` 与 `x86_64-apple-darwin`；`ubuntu-22.04` 构建 x86_64；`ubuntu-22.04-arm` 构建 arm64；`windows-latest` 构建 x64。使用 `tauri-apps/tauri-action@v1` 创建/更新 GitHub Release 并上传安装包（`.dmg`/`.app`、`.msi`/`.exe`、`.AppImage`/`.deb`/`.rpm`）。
+- **android**（在 desktop 之后）：安装 Java 17、Android SDK、NDK `r27c` 与 Rust Android 目标；执行 `tauri android init --ci --skip-targets-install`，再以 `--apk --split-per-abi` 构建各 ABI 的 APK，并用 `gh release upload` 上传到同一 Release。
+- **Android 签名**：可选配置 GitHub Secrets `ANDROID_KEYSTORE_BASE64`（base64 编码的 keystore）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`；配置后生成 `gen/android/keystore.properties` 并构建已签名 release APK，未配置时退回 debug 签名 APK（可安装但用于调试）。
+- **发布流程**：先更新 `apps/tauri/src-tauri/tauri.conf.json`（以及需要时根 `package.json`）的版本号，提交后推送匹配标签，例如：
+  ```bash
+  git tag v0.1.0
+  git push origin v0.1.0
+  ```
+  工作流会校验版本一致、构建并发布非草稿 Release。
 
 ## 3. Workspace 与依赖规则
 

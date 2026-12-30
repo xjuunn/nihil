@@ -14,11 +14,14 @@ import {
   WebCryptoMessageCipher,
 } from '@nihil/infrastructure'
 import { ChatPage, HomePage, useContentProtection } from '@nihil/ui'
+import { isTauriRuntime, resolveRelayEndpoint } from './platform'
 
 type Route = { readonly name: 'home' } | { readonly name: 'room'; readonly roomId: string }
 
 let identity = loadOrCreateSessionIdentity()
-const configClient = new RelayRoomConfigClient()
+const tauriRuntime = isTauriRuntime()
+const relayEndpoint = resolveRelayEndpoint()
+const configClient = new RelayRoomConfigClient({ endpoint: relayEndpoint })
 
 const route = shallowRef<Route>(readRoute())
 const session = shallowRef<ChatSession | null>(null)
@@ -29,8 +32,17 @@ let activeRoomId: string | null = null
 useContentProtection()
 
 function readRoute(): Route {
+  if (tauriRuntime) {
+    const hash = window.location.hash.replace(/^#/, '')
+    const roomId = readRoomIdFromPath(hash)
+    return roomId ? { name: 'room', roomId } : { name: 'home' }
+  }
   const roomId = readRoomIdFromPath(window.location.pathname)
   return roomId ? { name: 'room', roomId } : { name: 'home' }
+}
+
+function roomLocation(roomId: string): string {
+  return tauriRuntime ? `#/room/${encodeURIComponent(roomId)}` : roomPath(roomId)
 }
 
 function createSession(roomId: string): ChatSession {
@@ -44,13 +56,14 @@ function createSession(roomId: string): ChatSession {
     new RelayChatTransport(cipher, {
       createId: () => identity.clientId,
       displayName: identity.displayName,
+      endpoint: relayEndpoint,
     }),
   )
   return new ChatSession(transport, room, { configStore: configClient })
 }
 
 function openRoom(roomId: string): void {
-  window.history.pushState(null, '', roomPath(roomId))
+  window.history.pushState(null, '', roomLocation(roomId))
   route.value = { name: 'room', roomId }
   startSession(roomId)
 }
@@ -76,7 +89,7 @@ function syncRoute(): void {
     return
   }
   leaveRoom()
-  if (window.location.pathname !== '/') {
+  if (!tauriRuntime && window.location.pathname !== '/') {
     window.history.replaceState(null, '', '/')
   }
 }
@@ -107,16 +120,18 @@ function handleJoinRoom(roomId: string): void {
 
 if (route.value.name === 'room') {
   startSession(route.value.roomId)
-} else if (window.location.pathname !== '/') {
+} else if (!tauriRuntime && window.location.pathname !== '/') {
   window.history.replaceState(null, '', '/')
 }
 
 onMounted(() => {
   window.addEventListener('popstate', syncRoute)
+  if (tauriRuntime) window.addEventListener('hashchange', syncRoute)
 })
 
 onUnmounted(() => {
   window.removeEventListener('popstate', syncRoute)
+  if (tauriRuntime) window.removeEventListener('hashchange', syncRoute)
   leaveRoom()
 })
 </script>

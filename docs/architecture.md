@@ -6,8 +6,7 @@
 
 当前目标：
 
-- 只实现 Web 端，默认端口 `3003`。
-- 核心功能放在 `packages/*`，便于未来桌面端和手机端复用。
+- 实现 Web 端（默认端口 `3003`）与 Tauri 2 桌面端/移动端（`apps/tauri`），核心功能放在 `packages/*` 复用。
 - 使用 DDD 分层，保证领域逻辑与 Vue、Trystero、浏览器平台解耦。
 - 默认不依赖自建后端、账号体系或聊天记录持久化；当 WebRTC P2P 不可用时，自动降级到 Vercel Function + Upstash Redis 的 `/api/relay` WebSocket 密文中继。
 - 界面为全局深色、一体化、极简，不提供浅色主题。
@@ -27,8 +26,8 @@
 │   │   ├── server/relay.ts  # /api/relay 的 WebSocket 运行时与 Redis/内存 broker
 │   │   ├── server/relay-entry.ts # Vercel WebSocket Upgrade 与健康检查入口
 │   │   └── src/             # Vue 3 + Vite，组合根与平台入口
-│   ├── desktop/             # 占位，后续接入 Tauri / Electron
-│   └── mobile/              # 占位，后续接入 Capacitor / 原生 WebView
+│   └── tauri/               # Tauri 2 原生壳（桌面端 + 移动端），复用 apps/web 前端
+│       └── src-tauri/       # Rust 入口、tauri.conf.json、capabilities、icons、gen（iOS/Android）
 ├── packages/
 │   ├── domain/              # @nihil/domain
 │   ├── application/         # @nihil/application
@@ -453,7 +452,13 @@ function createSession(roomId) {
 路由由 `location.pathname` 决定：`/` 渲染 `HomePage`，`/room/<房间ID>` 渲染 `ChatPage`；页内跳转使用 `history.pushState` 并监听 `popstate`。创建者通过内存中的 `pendingPasswords`（不持久化）直接进入加密房间，刷新后丢失密码必须重新输入。`updateSessionIdentityDisplayName` 更新 `sessionStorage` 身份键中的 `displayName` 并保持 `clientId` 不变。`apps/web/src/main.ts` 只负责导入 `@nihil/ui/style.css`、挂载根组件。`apps/web/server/relay.ts` 同时被 Vite 中继插件、根 `api/relay.ts` 与 `apps/web/api/relay.ts` 复用。
 
 
-`apps/desktop` 与 `apps/mobile` 目前只有说明文档，没有可执行代码。
+### 4.6 `apps/tauri`（Tauri 2 桌面端 + 移动端）
+
+- 使用 Tauri 2，把 `apps/web` 的构建产物（`apps/web/dist`）作为前端资源打包进原生壳；桌面端（macOS / Windows / Linux）与移动端（iOS / Android）共用同一套 `src-tauri` 配置。
+- `src-tauri/tauri.conf.json`：`frontendDist` 指向 `../../web/dist`，`devUrl` 为 `http://localhost:3003`，`beforeDevCommand`/`beforeBuildCommand` 调用根 workspace 的 Web 脚本；窗口 `label: main`、标题 `nihil`，默认 `420×860` 的竖向长方形（接近手机比例，`minWidth 340`、`minHeight 600`）；`app.security.csp` 为 `null` 以允许连接远程 relay 与 Nostr 中继；`bundle.targets` 为 `all`；应用标识 `app.nihil.chat`。
+- 平台适配（`apps/web/src/platform.ts`）：`isTauriRuntime()` 检测 `__TAURI_INTERNALS__` / `__TAURI__`；Tauri 下使用 hash 路由（`#/room/<房间ID>`），避免 WebView 直接请求 `/room/<id>` 时 404；`resolveRelayEndpoint()` 在 Web 与 Tauri 开发模式返回 `/api/relay`，在 Tauri 生产构建返回 `https://nihil.vercel.app/api/relay`（可用 `VITE_RELAY_ENDPOINT` 覆盖）。
+- 移动端：`tauri ios init` 生成 `src-tauri/gen/apple`（Xcode 工程），`tauri android init` 在配置 Android SDK/NDK 后生成 `src-tauri/gen/android`；iOS/Android 通过同一前端运行，触摸拖拽抽屉、visualViewport 键盘适配与安全区适配均复用 Web 端实现。
+- 图标：`apps/web/public/favicon.svg` 使用 Phosphor Icons 的 ghost 图形（MIT License）叠加在深色圆角表面上；通过 `tauri icon ../web/public/favicon.svg -o src-tauri/icons` 生成桌面与移动端图标（`src-tauri/icons`、`gen/apple/Assets.xcassets`、Android mipmap）。
 
 ## 5. 数据流
 
@@ -657,7 +662,7 @@ Trystero room.ready 成功，但信令不可用或 P2P 未建立
 | 房间密码 / 进入前输入密码（已实现） | `RoomLock`、`RoomConfigPort`、`RelayRoomConfigClient`、`ChatRoom.password`、`ChatState.locked` | 已实现：首页创建房间时设置密码并持久化到 `/api/relay`；`ChatSession.connect()` 读取房间配置并门控；密码在聊天页底部输入框提交校验；锁以哈希房间 ID 存于中继服务端 |
 | 不缓存聊天痕迹 | 消息与房间设置只在 `ChatSession` 内存中；`RoomSettings` / `retention` 可限制数量/TTL | 除 `sessionStorage` 的会话身份键（随机客户端 ID 与显示名）外，不写入 localStorage/IndexedDB；设置、加密、消息与媒体缓存同样只能存在内存中 |
 | 语音 / 视频通话 | 建议新增独立 `CallTransport` 领域端口，不要污染 `ChatTransport` | 在基础设施用 Trystero `addStream` / `onPeerStream` 实现；在应用层新增 `CallSession`；UI 后续接入 |
-| 防截屏 / 防录屏 | 平台能力端口（例如 `ScreenProtection`），由桌面端/手机端实现 | Web 无法可靠阻止系统截屏/录屏；在 `apps/desktop` / `apps/mobile` 或对应基础设施实现，并由应用入口注入 |
+| 防截屏 / 防录屏 | 平台能力端口（例如 `ScreenProtection`），由桌面端/手机端实现 | Web 无法可靠阻止系统截屏/录屏；在 `apps/tauri` 或对应基础设施实现，并由应用入口注入 |
 | 消息引用 | `ChatMessage.replyTo`、`ChatPayload.replyTo`、`MessageReply` | 发送时带上被引用消息 id/预览；UI 在消息上方展示引用块（需更新设计文档） |
 | 消息撤回 | `ChatMessage.status: 'recalled'`、`recalledAt` | 新增撤回动作/系统事件；接收端按消息 id 更新状态；UI 显示撤回占位文案 |
 | 对方状态 / 输入状态 | `Participant.presence`、`Participant.typing`、可选 `onTyping` / `onReadReceipt` | 后续输入状态等通过传输层事件或控制消息传递，`ChatSession` 更新参与者状态；已读回执已通过 `read-receipt` 控制消息与 `MessageDeliveryStatus` 实现 |

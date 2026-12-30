@@ -1,0 +1,23 @@
+{
+  "name": "@nihil/tauri",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "android:init": "tauri android init",
+    "ios:init": "tauri ios init",
+    "android:dev": "tauri android dev",
+    "ios:dev": "tauri ios dev",
+    "android:build": "tauri android build",
+    "ios:build": "tauri ios build"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  }
+}

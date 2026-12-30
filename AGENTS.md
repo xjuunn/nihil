@@ -16,8 +16,7 @@
 
 `nihil` 是一个极简、无痕的点对点隐私聊天项目，采用 npm workspaces monorepo + DDD 分层架构。
 
-- 当前只实现 Web 端，默认端口 `3003`。
-- 桌面端、手机端只预留目录，后续复用 `packages/*`。
+- 当前实现 Web 端（默认端口 `3003`）与基于 **Tauri 2** 的桌面端/移动端（`apps/tauri`，复用同一套 Web 前端与 `packages/*`）。
 - 核心功能封装在 `packages/*`，`apps/*` 只负责平台启动与依赖装配。
 - 聊天传输默认使用 Trystero（WebRTC 点对点，Nostr 公共中继完成信令交换）；P2P 不可用时自动降级到 Web 端 `/api/relay` 密文中继（Vercel Function WebSocket + Upstash Redis 临时存储），中继不读取消息内容。
 - 界面是全局深色、单页、一体化、极简风格，没有浅色主题。
@@ -33,6 +32,10 @@ npm run dev        # 启动 Web 端，http://localhost:3003
 npm run build      # 全量类型检查并构建 Web 端
 npm run preview    # 预览构建产物，http://localhost:3003
 npm run typecheck  # 运行所有 workspace 的类型检查
+npm run tauri:dev  # 启动 Tauri 2 桌面端（开发模式，复用 Web 前端）
+npm run tauri:build # 构建 Tauri 2 桌面端
+npm run dev -w @nihil/tauri    # 等价于 tauri dev
+npm run build -w @nihil/tauri  # 等价于 tauri build
 ```
 
 按 workspace 执行：
@@ -65,13 +68,14 @@ npm run typecheck -w @nihil/ui
 │   │   ├── server/relay.ts  # /api/relay 的 WebSocket 运行时与 Redis/内存 broker
 │   │   ├── server/relay-entry.ts # Vercel WebSocket Upgrade 与健康检查入口
 │   │   └── src/             # 组合根 + Vite 入口
-│   ├── desktop/             # 桌面端占位（后续 Tauri / Electron）
-│   └── mobile/              # 手机端占位（后续 Capacitor / 原生 WebView）
+│   └── tauri/               # @nihil/tauri：Tauri 2 原生壳（桌面端 + 移动端），复用 apps/web 前端
+│       └── src-tauri/       # Rust 入口、tauri.conf.json、capabilities、icons、gen（iOS/Android）
 ├── packages/
 │   ├── domain/              # @nihil/domain：领域模型、值对象、端口
 │   ├── application/         # @nihil/application：用例与状态编排
 │   ├── infrastructure/      # @nihil/infrastructure：Trystero、中继、加密、URL 等适配
 │   └── ui/                  # @nihil/ui：Vue 页面、组件、composables、主题
+├── .github/workflows/       # GitHub Actions（tag 触发 Tauri 桌面/Android 发布）
 ├── docs/                    # 架构、开发、设计文档
 ├── AGENTS.md                # 本文件
 ├── README.md                # 用户向说明
@@ -167,6 +171,7 @@ npm run typecheck -w @nihil/ui
 - Vercel 生产/预览环境必须配置 Upstash Redis（`REDIS_URL`）；未配置时 `/api/relay` 返回 503，P2P 仍可工作。
 - Web 端无法可靠防止系统截屏/录屏；不要对外宣称 Web 端具备防截屏能力。
 - 线上部署必须使用 HTTPS（Web Crypto 与 WebRTC 需要安全上下文）。
+- Tauri 运行时（桌面/移动端）：WebView 加载打包后的前端资源，使用 hash 路由（`#/room/<房间ID>`）避免 reload 404；中继端点通过 `resolveRelayEndpoint()` 解析——Web 与 Tauri 开发模式使用同源 `/api/relay`，Tauri 生产构建默认使用 `https://nihil.vercel.app/api/relay`，可用 `VITE_RELAY_ENDPOINT` 覆盖；Tauri 需在 `tauri.conf.json` 中保持 `csp: null` 以允许连接远程 relay 与 Nostr 中继。
 - 隐私策略或通信方式变化时，必须同步更新本节、`docs/architecture.md` 与 `docs/development.md`；`README.md` 保持 3 行不变。
 
 ## 8. 编码规范
@@ -231,6 +236,7 @@ npm run build
 - 禁止绕过 `ChatTransport.sendControl` / `onControl` 在 UI 或传输层私自定义另一套房间设置同步协议；禁止在控制消息中明文传输设置或跳过 `WebCryptoMessageCipher`。
 - 禁止添加聊天记录持久化、账号体系、分析埋点；除 `/api/relay` 密文临时中继外，不得引入后端服务或额外数据库。
 - 禁止在 `sessionStorage` 中保存会话身份键之外的数据，禁止使用 localStorage、IndexedDB 或 Cookie 保存身份/聊天信息。
+- 修改 Tauri 配置、平台适配（路由、relay 端点、权限、图标、签名）或发布工作流（`.github/workflows/release.yml`）时，必须同步更新 `docs/development.md`、`docs/architecture.md` 与本文件；发布标签须与 `apps/tauri/src-tauri/tauri.conf.json` 的 `version` 一致。
 - 禁止修改端口后不更新文档。
 - 禁止只改代码不更新文档。
 - 禁止元素的显示/隐藏不使用 anime.js 动画（包括瞬间切换或仅用 CSS `transition`/`@keyframes` 替代）；禁止强烈弹跳、旋转、闪烁等夸张动效。
