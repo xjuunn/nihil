@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { animate } from 'animejs'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { isRoomId } from '@nihil/domain'
+import { useBottomSheet } from '../composables/useBottomSheet'
 
 const props = defineProps<{
   open: boolean
@@ -10,11 +10,26 @@ const props = defineProps<{
 
 const emit = defineEmits<{ close: [] }>()
 
-const mounted = ref(false)
 const backdrop = ref<HTMLElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
+const handle = ref<HTMLElement | null>(null)
 const closeButton = ref<HTMLButtonElement | null>(null)
 const roomInput = ref('')
+
+const {
+  mounted,
+  dragging,
+  animateIn,
+  animateOut,
+  onHandlePointerDown,
+  onHandlePointerMove,
+  onHandlePointerUp,
+} = useBottomSheet({
+  backdrop,
+  panel,
+  handle,
+  onClose: () => emit('close'),
+})
 
 const roomId = computed(() => extractRoomId(roomInput.value))
 
@@ -32,83 +47,6 @@ function extractRoomId(raw: string): string | null {
   } catch {
     return null
   }
-}
-
-function prefersReducedMotion(): boolean {
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
-}
-
-function animateIn(): void {
-  const backdropElement = backdrop.value
-  const panelElement = panel.value
-  if (!backdropElement || !panelElement) return
-
-  if (prefersReducedMotion()) {
-    backdropElement.style.opacity = '1'
-    panelElement.style.opacity = '1'
-    panelElement.style.transform = 'none'
-    return
-  }
-
-  animate(backdropElement, { opacity: [0, 1], duration: 200, ease: 'outQuad' })
-
-  if (window.matchMedia('(min-width: 640px)').matches) {
-    panelElement.style.opacity = '0'
-    animate(panelElement, {
-      opacity: [0, 1],
-      scale: [0.96, 1],
-      translateY: [8, 0],
-      duration: 260,
-      ease: 'outExpo',
-    })
-    return
-  }
-
-  panelElement.style.opacity = '1'
-  animate(panelElement, {
-    translateY: ['100%', '0%'],
-    duration: 320,
-    ease: 'outExpo',
-  })
-}
-
-function animateOut(): void {
-  const backdropElement = backdrop.value
-  const panelElement = panel.value
-  if (!backdropElement || !panelElement) {
-    mounted.value = false
-    return
-  }
-
-  if (prefersReducedMotion()) {
-    mounted.value = false
-    return
-  }
-
-  animate(backdropElement, { opacity: [1, 0], duration: 180, ease: 'inQuad' })
-
-  if (window.matchMedia('(min-width: 640px)').matches) {
-    animate(panelElement, {
-      opacity: [1, 0],
-      scale: [1, 0.96],
-      translateY: [0, 8],
-      duration: 180,
-      ease: 'inQuad',
-      onComplete: () => {
-        mounted.value = false
-      },
-    })
-    return
-  }
-
-  animate(panelElement, {
-    translateY: ['0%', '100%'],
-    duration: 240,
-    ease: 'inQuad',
-    onComplete: () => {
-      mounted.value = false
-    },
-  })
 }
 
 function submit(): void {
@@ -157,7 +95,7 @@ onUnmounted(() => {
     >
       <div
         ref="backdrop"
-        class="absolute inset-0 bg-black/60"
+        class="absolute inset-0 bg-black/70"
         aria-hidden="true"
         @click="emit('close')"
       ></div>
@@ -167,9 +105,25 @@ onUnmounted(() => {
         role="dialog"
         aria-modal="true"
         aria-labelledby="join-room-panel-title"
-        class="relative z-10 w-full rounded-t-3xl bg-panel px-5 pb-[max(3rem,env(safe-area-inset-bottom))] pt-5 sm:w-[min(28rem,calc(100vw-2rem))] sm:rounded-3xl sm:p-6"
+        class="sheet-shadow relative z-10 flex max-h-[85dvh] w-full flex-col overflow-hidden rounded-t-3xl bg-panel sm:w-[min(28rem,calc(100vw-2rem))] sm:rounded-3xl"
         @click.stop
       >
+        <div
+          ref="handle"
+          class="flex h-10 shrink-0 touch-none items-center justify-center sm:hidden"
+          :class="dragging ? 'cursor-grabbing' : 'cursor-grab'"
+          aria-hidden="true"
+          @pointerdown="onHandlePointerDown"
+          @pointermove="onHandlePointerMove"
+          @pointerup="onHandlePointerUp"
+          @pointercancel="onHandlePointerUp"
+        >
+          <span class="h-1.5 w-10 rounded-full bg-ink/30"></span>
+        </div>
+
+        <div
+          class="scrollbar-none flex-1 overflow-y-auto px-5 pb-[max(3rem,env(safe-area-inset-bottom))] pt-2 sm:p-6"
+        >
         <div class="mb-5 flex items-center justify-between">
           <h2 id="join-room-panel-title" class="text-base font-medium text-ink">加入房间</h2>
           <button
@@ -219,6 +173,7 @@ onUnmounted(() => {
             加入
           </button>
         </form>
+        </div>
       </section>
     </div>
   </Teleport>
