@@ -99,7 +99,7 @@ function onKeydown(event: KeyboardEvent): void {
       @pointercancel="onPointerEnd"
       @keydown="onKeydown"
     >
-      <div class="relative h-1.5 w-full rounded-full bg-ink/10">
+      <div class="field-shadow relative h-1.5 w-full rounded-full bg-ink/10">
         <div
           class="absolute inset-y-0 left-0 rounded-full bg-ink"
           :style="{ width: percent }"
@@ -107,7 +107,7 @@ function onKeydown(event: KeyboardEvent): void {
         ></div>
       </div>
       <div
-        class="absolute top-1/2 size-5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-ink"
+        class="absolute top-1/2 size-5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-ink shadow-[0_2px_6px_rgba(0,0,0,0.45)]"
         :style="{ left: percent }"
         :class="dragging ? '' : 'transition-[left] duration-150'"
         aria-hidden="true"

@@ -142,7 +142,7 @@ onUnmounted(() => {
           @pointerup="onHandlePointerUp"
           @pointercancel="onHandlePointerUp"
         >
-          <span class="h-1.5 w-10 rounded-full bg-ink/30"></span>
+          <span class="h-1.5 w-10 rounded-full bg-ink/30 shadow-[0_1px_2px_rgba(0,0,0,0.5)]"></span>
         </div>
 
         <div
@@ -185,7 +185,7 @@ onUnmounted(() => {
               :maxlength="MAX_ROOM_PASSWORD_LENGTH"
               placeholder="不设置则无需密码"
               autocomplete="new-password"
-              class="w-full rounded-2xl bg-ink/5 px-4 py-3 text-base text-ink outline-none transition placeholder:text-muted/50 focus:bg-ink/10"
+              class="field-shadow w-full rounded-2xl bg-ink/5 px-4 py-3 text-base text-ink outline-none transition placeholder:text-muted/50 focus:bg-ink/10"
             />
           </div>
 
@@ -217,7 +217,7 @@ onUnmounted(() => {
           <button
             type="submit"
             :disabled="busy"
-            class="mt-1 w-full rounded-full bg-ink px-5 py-3 text-sm font-medium text-canvas transition hover:bg-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
+            class="control-shadow mt-1 w-full rounded-full bg-ink px-5 py-3 text-sm font-medium text-canvas transition hover:bg-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
           >
             {{ busy ? '创建中' : '创建' }}
           </button>

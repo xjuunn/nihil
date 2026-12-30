@@ -391,7 +391,7 @@ URL 房间规则：
 | `chat/composables/useContentProtection.ts` | 全局拦截右键、选中、拖拽、复制/剪切、Ctrl/Cmd+A/C/X 与拖入事件，并在 `selectionchange` 时折叠选区 |
 | `chat/composables/useVisualViewport.ts` | 同步可视视口高度与偏移，供首页与聊天页固定壳层使用 |
 | `chat/errorMessage.ts` | 将领域错误码映射为用户可读文案 |
-| `home/HomePage.vue` | 首页：显示/修改名字、两列入口网格（创建房间/加入房间）、创建与加入抽屉 |
+| `home/HomePage.vue` | 首页：显示/修改名字、纵向单列入口卡片（创建房间/加入房间）、创建与加入抽屉 |
 | `home/components/CreateRoomPanel.vue` | 创建房间抽屉：加密密码（选填）、阅后即焚与显示消息数量分段单选、创建按钮 |
 | `home/components/JoinRoomPanel.vue` | 加入房间抽屉：房间 ID 输入框与加入按钮 |
 | `home/components/OptionTabs.vue` | 通用分段单选（tabs 样式），选中项带 anime.js 滑动高亮 |
@@ -462,7 +462,7 @@ function createSession(roomId) {
 浏览器打开 /
   → apps/web/src/App.vue setup
   → loadOrCreateSessionIdentity()：sessionStorage 读取 nihil:session-identity:v1，缺失时生成随机 clientId 与 4 位显示名
-  → 首页 HomePage：显示名字、两列入口网格“创建房间”“加入房间”
+  → 首页 HomePage：显示名字、纵向单列入口卡片“创建房间”“加入房间”
   → 点击“创建房间”：打开抽屉设置密码（选填）、阅后即焚（5/10/15/20/100 秒）、显示消息数量（3/5/10/20/100 条）
       → 点击“创建”：createRoomId() 生成 12 字节随机 ID → POST /api/relay set-room-config 保存设置、可选锁与人数上限（2–10，默认 2）
       → 将密码暂存内存 pendingPasswords → history.pushState('/room/<房间ID>') 进入聊天页

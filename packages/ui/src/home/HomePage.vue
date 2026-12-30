@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { animate } from 'animejs'
+import { animate, stagger } from 'animejs'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { MAX_DISPLAY_NAME_LENGTH, type RoomConfigInput } from '@nihil/domain'
 import { useVisualViewport } from '../chat/composables/useVisualViewport'
@@ -125,6 +125,27 @@ onMounted(() => {
     duration: 600,
     ease: 'outExpo',
   })
+
+  const cards = Array.from(element.querySelectorAll<HTMLElement>('[data-home-card]'))
+  if (cards.length > 0) {
+    for (const card of cards) {
+      card.style.opacity = '0'
+      card.style.transform = 'translateY(10px)'
+    }
+    animate(cards, {
+      opacity: [0, 1],
+      translateY: [10, 0],
+      duration: 420,
+      delay: stagger(80, { start: 160 }),
+      ease: 'outExpo',
+      onComplete: () => {
+        for (const card of cards) {
+          card.style.opacity = ''
+          card.style.transform = ''
+        }
+      },
+    })
+  }
 })
 </script>
 
@@ -182,13 +203,13 @@ onMounted(() => {
               type="text"
               :maxlength="MAX_DISPLAY_NAME_LENGTH"
               autocomplete="off"
-              class="min-w-0 flex-1 rounded-2xl bg-ink/5 px-4 py-2.5 text-base text-ink outline-none transition focus:bg-ink/10"
+              class="field-shadow min-w-0 flex-1 rounded-2xl bg-ink/5 px-4 py-2.5 text-base text-ink outline-none transition focus:bg-ink/10"
               @keydown.esc.prevent="cancelEditName"
             />
             <button
               type="submit"
               :disabled="!canSaveName"
-              class="shrink-0 rounded-full bg-ink/10 px-4 py-2.5 text-sm font-medium text-ink transition hover:bg-ink/15 active:scale-95 disabled:cursor-not-allowed disabled:text-muted/40 disabled:active:scale-100"
+              class="control-shadow shrink-0 rounded-full bg-ink/10 px-4 py-2.5 text-sm font-medium text-ink transition hover:bg-ink/15 active:scale-95 disabled:cursor-not-allowed disabled:text-muted/40 disabled:active:scale-100"
             >
               保存
             </button>

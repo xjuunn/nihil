@@ -118,7 +118,7 @@ onUnmounted(() => {
           @pointerup="onHandlePointerUp"
           @pointercancel="onHandlePointerUp"
         >
-          <span class="h-1.5 w-10 rounded-full bg-ink/30"></span>
+          <span class="h-1.5 w-10 rounded-full bg-ink/30 shadow-[0_1px_2px_rgba(0,0,0,0.5)]"></span>
         </div>
 
         <div
@@ -161,14 +161,14 @@ onUnmounted(() => {
               spellcheck="false"
               enterkeyhint="go"
               placeholder="输入房间 ID 或链接"
-              class="w-full rounded-2xl bg-ink/5 px-4 py-3 text-base text-ink outline-none transition placeholder:text-muted/50 focus:bg-ink/10"
+              class="field-shadow w-full rounded-2xl bg-ink/5 px-4 py-3 text-base text-ink outline-none transition placeholder:text-muted/50 focus:bg-ink/10"
             />
           </div>
 
           <button
             type="submit"
             :disabled="!roomId"
-            class="w-full rounded-full bg-ink px-5 py-3 text-sm font-medium text-canvas transition hover:bg-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
+            class="control-shadow w-full rounded-full bg-ink px-5 py-3 text-sm font-medium text-canvas transition hover:bg-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
           >
             加入
           </button>

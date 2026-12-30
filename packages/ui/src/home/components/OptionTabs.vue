@@ -76,11 +76,11 @@ onUnmounted(() => {
     ref="container"
     role="radiogroup"
     :aria-label="label"
-    class="relative flex rounded-2xl bg-ink/5 p-1"
+    class="field-shadow relative flex rounded-2xl bg-ink/5 p-1"
   >
     <div
       ref="indicator"
-      class="pointer-events-none absolute inset-y-1 left-0 rounded-xl bg-ink/15"
+      class="pointer-events-none absolute inset-y-1 left-0 rounded-xl bg-ink/15 shadow-[0_2px_6px_rgba(0,0,0,0.35)]"
       aria-hidden="true"
     ></div>
     <button
