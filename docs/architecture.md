@@ -387,6 +387,7 @@ URL 房间规则：
 | `chat/components/ChatComposer.vue` | 输入框、自适应高度、Enter 发送、Shift+Enter 换行、IME 防误触、发送按钮动画与显示/隐藏动画；点击发送按钮不使输入框失焦（不关闭移动端软键盘）；存在其他参与者或 `locked` 时由 `ChatPage` 渲染；`locked` 时占位符为“输入房间密码” |
 | `chat/components/ChatMessage.vue` | 单条消息展示与入场/退场动画（`leaving` 触发退场并 emit `exitComplete`，含高度折叠与 gap 抵消）；普通消息左右对齐，系统通知水平居中；仅消息列表最后一条（由 `ChatPage` 传入 `showReceipt`）在发送方成功后显示单/双对钩；根节点带 `data-message-id` 供已读观察使用 |
 | `chat/composables/useChat.ts` | 将 `ChatSession` 的状态订阅、生命周期与 `send` / `markMessagesRead` 接到 Vue |
+| `chat/composables/useFocusBlur.ts` | 监听窗口 `focus` / `blur` 与页面可见性，提供失焦状态供聊天页模糊内容 |
 | `chat/composables/useReadReceipts.ts` | 监听页面可见性、窗口焦点与消息可视区域，仅在页面活跃且对方消息或系统通知实际可见时调用 `markMessagesRead` |
 | `chat/composables/useContentProtection.ts` | 全局拦截右键、选中、拖拽、复制/剪切、Ctrl/Cmd+A/C/X 与拖入事件，并在 `selectionchange` 时折叠选区 |
 | `chat/composables/useVisualViewport.ts` | 同步可视视口高度与偏移，供首页与聊天页固定壳层使用 |

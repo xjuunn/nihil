@@ -6,6 +6,7 @@ import type { ChatMessage as ChatMessageModel } from '@nihil/domain'
 import ChatComposer from './components/ChatComposer.vue'
 import ChatMessage from './components/ChatMessage.vue'
 import { useChat } from './composables/useChat'
+import { useFocusBlur } from './composables/useFocusBlur'
 import { useReadReceipts } from './composables/useReadReceipts'
 import { useVisualViewport } from './composables/useVisualViewport'
 import { formatChatError } from './errorMessage'
@@ -21,12 +22,50 @@ const renderedMessages = ref<ChatMessageModel[]>([])
 const leavingMessageIds = ref<Set<string>>(new Set())
 
 useReadReceipts(scroller, () => state.value.messages, markMessagesRead)
+const hasOtherParticipants = computed(() =>
+  state.value.participants.some((participant) => !participant.isSelf),
+)
+const { blurred } = useFocusBlur()
+const content = ref<HTMLElement | null>(null)
+let blurAmount = 0
+let blurAnimation: ReturnType<typeof animate> | null = null
+
+function applyBlur(): void {
+  const element = content.value
+  if (!element) return
+  element.style.filter = blurAmount > 0 ? `blur(${blurAmount}px)` : ''
+}
+
+function updateBlur(): void {
+  const target = blurred.value && hasOtherParticipants.value ? 16 : 0
+  blurAnimation?.cancel()
+  blurAnimation = null
+  if (prefersReducedMotion()) {
+    blurAmount = target
+    applyBlur()
+    return
+  }
+  const state = { value: blurAmount }
+  blurAnimation = animate(state, {
+    value: target,
+    duration: target > blurAmount ? 260 : 200,
+    ease: target > blurAmount ? 'outExpo' : 'inQuad',
+    onUpdate: () => {
+      blurAmount = state.value
+      applyBlur()
+    },
+    onComplete: () => {
+      blurAmount = target
+      applyBlur()
+      blurAnimation = null
+    },
+  })
+}
+
+watch([blurred, hasOtherParticipants], updateBlur)
 
 const canSend = computed(
   () => state.value.status === 'connected' || state.value.status === 'locked',
-)
-const hasOtherParticipants = computed(() =>
-  state.value.participants.some((participant) => !participant.isSelf),
 )
 const showComposer = computed(
   () => hasOtherParticipants.value || state.value.status === 'locked',
@@ -450,6 +489,8 @@ onMounted(() => {
 onUnmounted(() => {
   mainPaddingAnimation?.cancel()
   mainPaddingAnimation = null
+  blurAnimation?.cancel()
+  blurAnimation = null
   if (copyTimer !== null) window.clearTimeout(copyTimer)
   const element = scroller.value
   if (!element) return
@@ -464,7 +505,7 @@ onUnmounted(() => {
     class="fixed inset-x-0 top-0 flex h-dvh w-full justify-center overflow-hidden opacity-0"
     :style="shellStyle"
   >
-    <div class="relative flex h-full w-full max-w-2xl flex-col">
+    <div ref="content" class="relative flex h-full w-full max-w-2xl flex-col">
       <main
         ref="scroller"
         class="scrollbar-none relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 pt-[max(1rem,env(safe-area-inset-top))] sm:px-7"
