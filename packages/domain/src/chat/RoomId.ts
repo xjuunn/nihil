@@ -1,5 +1,3 @@
-export const ROOM_QUERY_PARAM = 'room'
-
 const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/
 
 export function createRoomId(): string {

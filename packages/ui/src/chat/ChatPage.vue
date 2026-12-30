@@ -4,7 +4,6 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { ChatSession } from '@nihil/application'
 import type { ChatMessage as ChatMessageModel } from '@nihil/domain'
 import ChatComposer from './components/ChatComposer.vue'
-import ChatMenu from './components/ChatMenu.vue'
 import ChatMessage from './components/ChatMessage.vue'
 import { useChat } from './composables/useChat'
 import { useContentProtection } from './composables/useContentProtection'
@@ -14,9 +13,7 @@ import { formatChatError } from './errorMessage'
 
 const props = defineProps<{ session: ChatSession }>()
 
-const { state, sendMessage, updateSettings, updateDisplayName, markMessagesRead } = useChat(
-  props.session,
-)
+const { state, sendMessage, markMessagesRead } = useChat(props.session)
 const { height: viewportHeight, style: shellStyle } = useVisualViewport()
 
 const shell = ref<HTMLElement | null>(null)
@@ -27,13 +24,14 @@ const leavingMessageIds = ref<Set<string>>(new Set())
 useReadReceipts(scroller, () => state.value.messages, markMessagesRead)
 useContentProtection()
 
-const canSend = computed(() => state.value.status === 'connected')
+const canSend = computed(
+  () => state.value.status === 'connected' || state.value.status === 'locked',
+)
 const hasOtherParticipants = computed(() =>
   state.value.participants.some((participant) => !participant.isSelf),
 )
-const selfDisplayName = computed(
-  () =>
-    state.value.participants.find((participant) => participant.isSelf)?.displayName?.trim() || '',
+const showComposer = computed(
+  () => hasOtherParticipants.value || state.value.status === 'locked',
 )
 const errorMessage = computed(() =>
   state.value.status === 'error' && state.value.error
@@ -248,16 +246,6 @@ function animateMainPadding(duration: number): void {
   })
 }
 
-function animateNavEnter(element: Element, done: () => void): void {
-  animateMainPadding(240)
-  playEnterAnimation(element, done, { fromY: -4, duration: 240 })
-}
-
-function animateNavLeave(element: Element, done: () => void): void {
-  animateMainPadding(180)
-  playLeaveAnimation(element, done, { toY: -4, duration: 180 })
-}
-
 function animateComposerEnter(element: Element, done: () => void): void {
   animateMainPadding(240)
   playEnterAnimation(element, done, { fromY: 6, duration: 240 })
@@ -278,7 +266,7 @@ async function handleSend(text: string): Promise<boolean> {
 }
 
 watch(
-  hasOtherParticipants,
+  showComposer,
   () => {
     const element = scroller.value
     if (!element) return
@@ -308,7 +296,7 @@ watch(viewportHeight, async () => {
   scrollToBottom(false)
 })
 
-watch(hasOtherParticipants, async () => {
+watch(showComposer, async () => {
   await nextTick()
   scrollToBottom(false)
 })
@@ -347,41 +335,10 @@ onUnmounted(() => {
     :style="shellStyle"
   >
     <div class="relative flex h-full w-full max-w-2xl flex-col">
-      <Transition
-        :css="false"
-        @enter="animateNavEnter"
-        @leave="animateNavLeave"
-        @enter-cancelled="resetPresenceElement"
-        @leave-cancelled="resetPresenceElement"
-      >
-        <nav
-          v-if="hasOtherParticipants"
-          class="shrink-0"
-          aria-label="顶部菜单"
-        >
-          <div class="flex justify-end px-5 pt-[max(1rem,env(safe-area-inset-top))] sm:px-7">
-            <ChatMenu
-              :connection="state.connection"
-              :status="state.status"
-              :participants="state.participants"
-              :room-id="state.roomId"
-              :settings="state.settings"
-              :display-name="selfDisplayName"
-              :update-settings="updateSettings"
-              :update-display-name="updateDisplayName"
-            />
-          </div>
-        </nav>
-      </Transition>
-
       <main
         ref="scroller"
-        class="scrollbar-none flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 sm:px-7"
-        :class="
-          hasOtherParticipants
-            ? 'pt-2'
-            : 'pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]'
-        "
+        class="scrollbar-none flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 pt-[max(1rem,env(safe-area-inset-top))] sm:px-7"
+        :class="showComposer ? '' : 'pb-[max(1rem,env(safe-area-inset-bottom))]'"
         aria-label="聊天记录"
       >
         <ol
@@ -405,7 +362,7 @@ onUnmounted(() => {
       <p
         v-if="errorMessage"
         class="px-5 text-center text-xs text-red-300/70 sm:px-7"
-        :class="hasOtherParticipants ? 'pb-1' : 'pb-[max(1rem,env(safe-area-inset-bottom))]'"
+        :class="showComposer ? 'pb-1' : 'pb-[max(1rem,env(safe-area-inset-bottom))]'"
         role="alert"
       >
         {{ errorMessage }}
@@ -418,8 +375,8 @@ onUnmounted(() => {
         @enter-cancelled="resetPresenceElement"
         @leave-cancelled="resetPresenceElement"
       >
-        <div v-if="hasOtherParticipants" class="shrink-0">
-          <ChatComposer :ready="canSend" :send="handleSend" />
+        <div v-if="showComposer" class="shrink-0">
+          <ChatComposer :ready="canSend" :locked="state.locked" :send="handleSend" />
         </div>
       </Transition>
     </div>

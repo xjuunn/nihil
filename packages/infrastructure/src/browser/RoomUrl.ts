@@ -1,14 +1,23 @@
-import { createRoomId, isRoomId, ROOM_QUERY_PARAM } from '@nihil/domain'
+import { isRoomId } from '@nihil/domain'
 
-export function resolveRoomIdFromUrl(): string {
-  const url = new URL(window.location.href)
-  const current = url.searchParams.get(ROOM_QUERY_PARAM)
-  const roomId = isRoomId(current) ? current : createRoomId()
+const ROOM_PATH_PREFIX = '/room/'
 
-  if (current !== roomId) {
-    url.searchParams.set(ROOM_QUERY_PARAM, roomId)
-    window.history.replaceState(window.history.state, '', url.toString())
+export function roomPath(roomId: string): string {
+  return `${ROOM_PATH_PREFIX}${encodeURIComponent(roomId)}`
+}
+
+export function readRoomIdFromPath(pathname: string): string | null {
+  if (!pathname.startsWith(ROOM_PATH_PREFIX)) return null
+
+  const raw = pathname.slice(ROOM_PATH_PREFIX.length).replace(/\/+$/, '')
+  if (!raw || raw.includes('/')) return null
+
+  let roomId: string
+  try {
+    roomId = decodeURIComponent(raw)
+  } catch {
+    return null
   }
 
-  return roomId
+  return isRoomId(roomId) ? roomId : null
 }

@@ -1,44 +1,40 @@
 <script setup lang="ts">
 import { animate } from 'animejs'
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import type { ChatConnectionInfo, ConnectionStatus, Participant } from '@nihil/domain'
+import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import {
+  BURN_AFTER_READ_OPTIONS_MS,
+  MAX_MESSAGES_OPTIONS,
+  MAX_ROOM_PASSWORD_LENGTH,
+  type BurnAfterReadMs,
+  type MaxMessages,
+  type RoomConfigInput,
+} from '@nihil/domain'
+import OptionTabs from './OptionTabs.vue'
 
 const props = defineProps<{
   open: boolean
-  connection: ChatConnectionInfo
-  status: ConnectionStatus
-  participants: readonly Participant[]
-  roomId: string
+  create: (input: RoomConfigInput) => Promise<boolean>
 }>()
 
 const emit = defineEmits<{ close: [] }>()
+
+const burnOptions = BURN_AFTER_READ_OPTIONS_MS.map((value) => ({
+  value,
+  label: `${value / 1000}秒`,
+}))
+const maxMessageOptions = MAX_MESSAGES_OPTIONS.map((value) => ({
+  value,
+  label: `${value}条`,
+}))
 
 const mounted = ref(false)
 const backdrop = ref<HTMLElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
 const closeButton = ref<HTMLButtonElement | null>(null)
-
-const modeLabel = computed(() => (props.connection.mode === 'relay' ? '中转' : 'P2P'))
-const statusLabel = computed(() => {
-  switch (props.status) {
-    case 'connecting':
-      return '连接中'
-    case 'waiting':
-      return '等待对方'
-    case 'connected':
-      return '已连接'
-    case 'error':
-      return '连接错误'
-  }
-})
-const onlineLabel = computed(() => `${props.participants.length} 人`)
-const selfName = computed(
-  () => props.participants.find((participant) => participant.isSelf)?.displayName?.trim() || '—',
-)
-const relayServer = computed(() => {
-  if (props.connection.mode !== 'relay') return '未使用'
-  return props.connection.relayUrl || '—'
-})
+const password = ref('')
+const burnAfterReadMs = ref<BurnAfterReadMs>(20_000)
+const maxMessages = ref<MaxMessages>(20)
+const busy = ref(false)
 
 function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -117,6 +113,27 @@ function animateOut(): void {
   })
 }
 
+async function submit(): Promise<void> {
+  if (busy.value) return
+
+  const trimmedPassword = password.value.trim()
+  const settings = {
+    burnAfterReadMs: burnAfterReadMs.value,
+    maxMessages: maxMessages.value,
+  }
+
+  busy.value = true
+  try {
+    const ok = await props.create({
+      ...(trimmedPassword ? { password: trimmedPassword } : {}),
+      settings,
+    })
+    if (ok) emit('close')
+  } finally {
+    busy.value = false
+  }
+}
+
 function handleKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Escape' || !props.open) return
   emit('close')
@@ -126,6 +143,9 @@ watch(
   () => props.open,
   (open) => {
     if (open) {
+      password.value = ''
+      burnAfterReadMs.value = 20_000
+      maxMessages.value = 20
       mounted.value = true
       void nextTick(() => {
         animateIn()
@@ -164,17 +184,17 @@ onUnmounted(() => {
         ref="panel"
         role="dialog"
         aria-modal="true"
-        aria-labelledby="status-panel-title"
-        class="scrollbar-none relative z-10 max-h-[80dvh] w-full overflow-y-auto rounded-t-2xl bg-panel px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-5 sm:w-[min(28rem,calc(100vw-2rem))] sm:rounded-2xl sm:p-6"
+        aria-labelledby="create-room-panel-title"
+        class="scrollbar-none relative z-10 max-h-[85dvh] w-full overflow-y-auto rounded-t-3xl bg-panel px-5 pb-[max(3rem,env(safe-area-inset-bottom))] pt-5 sm:w-[min(28rem,calc(100vw-2rem))] sm:rounded-3xl sm:p-6"
         @click.stop
       >
         <div class="mb-5 flex items-center justify-between">
-          <h2 id="status-panel-title" class="text-sm font-medium text-ink">状态</h2>
+          <h2 id="create-room-panel-title" class="text-base font-medium text-ink">创建房间</h2>
           <button
             ref="closeButton"
             type="button"
-            class="grid size-8 place-items-center text-ink/60 transition hover:text-ink"
-            aria-label="关闭状态"
+            class="grid size-8 place-items-center rounded-full text-ink/60 transition hover:bg-ink/5 hover:text-ink"
+            aria-label="关闭创建房间"
             @click="emit('close')"
           >
             <svg
@@ -193,37 +213,48 @@ onUnmounted(() => {
           </button>
         </div>
 
-        <div class="flex flex-col gap-4">
-          <div class="flex items-start justify-between gap-6">
-            <span class="shrink-0 text-xs text-muted">连接方式</span>
-            <span class="text-right text-sm text-ink">{{ modeLabel }}</span>
+        <form class="flex flex-col gap-6" @submit.prevent="submit">
+          <div>
+            <label for="create-room-password" class="mb-2 block text-xs text-muted">
+              加密密码（选填）
+            </label>
+            <input
+              id="create-room-password"
+              v-model="password"
+              type="password"
+              :maxlength="MAX_ROOM_PASSWORD_LENGTH"
+              placeholder="不设置则无需密码"
+              autocomplete="new-password"
+              class="w-full rounded-2xl bg-ink/5 px-4 py-3 text-base text-ink outline-none transition placeholder:text-muted/50 focus:bg-ink/10"
+            />
           </div>
-          <div class="flex items-start justify-between gap-6">
-            <span class="shrink-0 text-xs text-muted">连接状态</span>
-            <span class="text-right text-sm text-ink">{{ statusLabel }}</span>
+
+          <div>
+            <h3 id="create-burn-label" class="mb-2 text-xs text-muted">阅后即焚</h3>
+            <OptionTabs
+              v-model="burnAfterReadMs"
+              :options="burnOptions"
+              label="阅后即焚"
+            />
           </div>
-          <div class="flex items-start justify-between gap-6">
-            <span class="shrink-0 text-xs text-muted">在线成员</span>
-            <span class="text-right text-sm text-ink">{{ onlineLabel }}</span>
+
+          <div>
+            <h3 id="create-max-label" class="mb-2 text-xs text-muted">显示消息数量</h3>
+            <OptionTabs
+              v-model="maxMessages"
+              :options="maxMessageOptions"
+              label="显示消息数量"
+            />
           </div>
-          <div class="flex items-start justify-between gap-6">
-            <span class="shrink-0 text-xs text-muted">我的名字</span>
-            <span class="break-all text-right text-sm text-ink">{{ selfName }}</span>
-          </div>
-          <div class="flex items-start justify-between gap-6">
-            <span class="shrink-0 text-xs text-muted">房间 ID</span>
-            <span class="break-all text-right font-mono text-[13px] text-ink">{{ roomId }}</span>
-          </div>
-          <div class="flex items-start justify-between gap-6">
-            <span class="shrink-0 text-xs text-muted">中继服务器</span>
-            <span
-              class="break-all text-right text-sm"
-              :class="connection.mode === 'relay' ? 'text-ink' : 'text-muted'"
-            >
-              {{ relayServer }}
-            </span>
-          </div>
-        </div>
+
+          <button
+            type="submit"
+            :disabled="busy"
+            class="mt-1 w-full rounded-full bg-ink px-5 py-3 text-sm font-medium text-canvas transition hover:bg-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {{ busy ? '创建中' : '创建' }}
+          </button>
+        </form>
       </section>
     </div>
   </Teleport>

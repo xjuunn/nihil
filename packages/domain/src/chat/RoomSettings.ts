@@ -1,5 +1,5 @@
-export const BURN_AFTER_READ_OPTIONS_MS = [5_000, 10_000] as const
-export const MAX_MESSAGES_OPTIONS = [5, 10] as const
+export const BURN_AFTER_READ_OPTIONS_MS = [5_000, 10_000, 15_000, 20_000, 100_000] as const
+export const MAX_MESSAGES_OPTIONS = [3, 5, 10, 20, 100] as const
 
 export type BurnAfterReadMs = (typeof BURN_AFTER_READ_OPTIONS_MS)[number]
 export type MaxMessages = (typeof MAX_MESSAGES_OPTIONS)[number]

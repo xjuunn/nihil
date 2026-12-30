@@ -1,7 +1,10 @@
 import {
   parseRoomLock,
+  parseRoomSettings,
+  type RoomConfigInput,
+  type RoomConfigPort,
+  type RoomConfigSnapshot,
   type RoomLock,
-  type RoomLockPort,
 } from '@nihil/domain'
 import { fromBase64Url, toBase64Url } from '../crypto/base64url'
 import { deriveRelayRoomId } from './RelayRoom'
@@ -11,21 +14,21 @@ const SALT_LENGTH = 16
 const PBKDF2_ITERATIONS = 150_000
 const encoder = new TextEncoder()
 
-export interface RelayRoomLockClientOptions {
+export interface RelayRoomConfigClientOptions {
   readonly endpoint?: string
   readonly fetcher?: typeof fetch
 }
 
-export class RelayRoomLockClient implements RoomLockPort {
+export class RelayRoomConfigClient implements RoomConfigPort {
   private readonly endpoint: string
   private readonly fetcher: typeof fetch
 
-  constructor(options: RelayRoomLockClientOptions = {}) {
+  constructor(options: RelayRoomConfigClientOptions = {}) {
     this.endpoint = options.endpoint ?? DEFAULT_ENDPOINT
     this.fetcher = options.fetcher ?? ((input, init) => fetch(input, init))
   }
 
-  async get(roomId: string): Promise<RoomLock | null> {
+  async load(roomId: string): Promise<RoomConfigSnapshot> {
     const room = await deriveRelayRoomId(roomId)
     const url = new URL(this.endpoint, window.location.href)
     url.searchParams.set('room', room)
@@ -33,41 +36,53 @@ export class RelayRoomLockClient implements RoomLockPort {
       method: 'GET',
       headers: { Accept: 'application/json' },
     })
-    if (!response.ok) throw new Error('room lock lookup failed')
+    if (!response.ok) throw new Error('room config lookup failed')
 
     const body: unknown = await response.json()
-    if (!isRecord(body) || body.locked !== true) return null
-    return parseRoomLock(body.lock)
+    if (!isRecord(body)) return { lock: null, settings: {} }
+
+    const lock = body.locked === true ? parseRoomLock(body.lock) : null
+    const settings = parseRoomSettings(body.settings) ?? {}
+    return { lock, settings }
   }
 
-  async set(roomId: string, lock: RoomLock): Promise<void> {
+  async create(roomId: string, input: RoomConfigInput): Promise<RoomConfigSnapshot> {
     const room = await deriveRelayRoomId(roomId)
+    const settings = parseRoomSettings(input.settings)
+    if (!settings) throw new Error('invalid room settings')
+
+    const password = input.password?.trim()
+    const lock = password ? await createLock(roomId, password) : null
+
     const response = await this.fetcher(this.endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        action: 'set-lock',
+        action: 'set-room-config',
         room,
-        lock,
+        settings,
+        ...(lock ? { lock } : {}),
       }),
     })
-    if (!response.ok) throw new Error('room lock update failed')
+    if (!response.ok) throw new Error('room config create failed')
+
+    return { lock, settings }
   }
 
-  async create(roomId: string, password: string): Promise<RoomLock> {
-    const salt = crypto.getRandomValues(new Uint8Array(SALT_LENGTH))
-    const verifier = await deriveVerifier(roomId, password, salt)
-    return {
-      salt: toBase64Url(salt),
-      verifier,
-    }
-  }
-
-  async verify(roomId: string, lock: RoomLock, password: string): Promise<boolean> {
+  async verifyPassword(roomId: string, lock: RoomLock, password: string): Promise<boolean> {
     const salt = fromBase64Url(lock.salt)
     if (!salt) return false
     const verifier = await deriveVerifier(roomId, password, salt)
     return constantTimeEqual(verifier, lock.verifier)
+  }
+}
+
+async function createLock(roomId: string, password: string): Promise<RoomLock> {
+  const salt = crypto.getRandomValues(new Uint8Array(SALT_LENGTH))
+  const verifier = await deriveVerifier(roomId, password, salt)
+  return {
+    salt: toBase64Url(salt),
+    verifier,
   }
 }
 

@@ -5,6 +5,7 @@ import { MAX_MESSAGE_LENGTH } from '@nihil/domain'
 
 const props = defineProps<{
   ready: boolean
+  locked?: boolean
   send: (text: string) => Promise<boolean>
 }>()
 
@@ -74,7 +75,7 @@ onMounted(resize)
         v-model="draft"
         rows="1"
         :maxlength="MAX_MESSAGE_LENGTH"
-        placeholder="输入消息"
+        :placeholder="locked ? '输入房间密码' : '输入消息'"
         enterkeyhint="send"
         autocomplete="off"
         class="max-h-[132px] min-h-11 flex-1 resize-none bg-transparent py-2.5 text-base leading-6 text-ink outline-none placeholder:text-muted/50"

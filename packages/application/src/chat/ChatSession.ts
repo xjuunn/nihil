@@ -19,6 +19,8 @@ import {
   type MessageDeliveryStatus,
   type Participant,
   type RoomKind,
+  type RoomConfigPort,
+  type RoomLock,
   type RoomSettings,
 } from '@nihil/domain'
 
@@ -31,6 +33,8 @@ export interface ChatState {
   readonly messages: readonly ChatMessage[]
   readonly settings: RoomSettings
   readonly error: ChatError | null
+  readonly lock: RoomLock | null
+  readonly locked: boolean
 }
 
 export interface ChatSessionOptions {
@@ -38,6 +42,7 @@ export interface ChatSessionOptions {
   readonly now?: () => number
   readonly leaveGraceMs?: number
   readonly persistDisplayName?: (displayName: string) => void
+  readonly configStore?: RoomConfigPort
 }
 
 type ChatStateListener = (state: ChatState) => void
@@ -59,6 +64,7 @@ export class ChatSession {
   private readonly now: () => number
   private readonly leaveGraceMs: number
   private readonly persistDisplayName?: (displayName: string) => void
+  private readonly configStore?: RoomConfigPort
   private started = false
   private joined = false
   private disposed = false
@@ -74,13 +80,14 @@ export class ChatSession {
 
   constructor(
     private readonly transport: ChatTransport,
-    private readonly room: ChatRoom,
+    private room: ChatRoom,
     options: ChatSessionOptions = {},
   ) {
     this.createId = options.createId ?? (() => crypto.randomUUID())
     this.now = options.now ?? (() => Date.now())
     this.leaveGraceMs = options.leaveGraceMs ?? DEFAULT_LEAVE_GRACE_MS
     this.persistDisplayName = options.persistDisplayName
+    this.configStore = options.configStore
     this.state = {
       status: 'connecting',
       roomId: room.id,
@@ -90,6 +97,8 @@ export class ChatSession {
       messages: [],
       settings: {},
       error: null,
+      lock: null,
+      locked: false,
     }
   }
 
@@ -107,23 +116,25 @@ export class ChatSession {
     this.started = true
     this.update({ status: 'connecting', error: null })
 
-    try {
-      await this.transport.join(this.room, this.handlers)
-      if (this.disposed) return
-      this.joined = true
-      this.syncConnectionInfo()
-      this.appendSystemMessage('已就绪')
-      this.syncParticipantNotifications(this.state.participants)
-      if (this.state.status === 'connecting') {
-        this.update({ status: this.hasPeer() ? 'connected' : 'waiting' })
-      }
-    } catch {
-      if (this.disposed) return
-      this.fail({ code: 'join-failed' })
+    const config = await this.configStore?.load(this.room.id).catch(() => null)
+    if (this.disposed) return
+
+    if (config && !settingsEqual(this.state.settings, config.settings)) {
+      this.update({ settings: config.settings })
     }
+
+    const lock = config?.lock ?? null
+    if (lock && !this.room.password) {
+      this.update({ lock, locked: true, status: 'locked' })
+      this.appendSystemMessage('该房间已加密，请输入房间密码')
+      return
+    }
+
+    await this.joinTransport()
   }
 
   async send(rawText: string): Promise<boolean> {
+    if (this.state.status === 'locked') return this.submitPassword(rawText)
     if (this.state.status !== 'connected') return false
 
     const text = normalizeMessageText(rawText)
@@ -245,6 +256,45 @@ export class ChatSession {
     await this.transport.leave()
   }
 
+  private async submitPassword(rawText: string): Promise<boolean> {
+    const lock = this.state.lock
+    const store = this.configStore
+    const password = rawText.trim()
+    if (!lock || !store || !password) return false
+
+    const valid = await store.verifyPassword(this.room.id, lock, password).catch(() => false)
+    if (!valid) {
+      this.appendSystemMessage('密码错误，请重试')
+      return false
+    }
+
+    this.room = { ...this.room, password }
+    await this.unlockAndJoin()
+    return true
+  }
+
+  private async unlockAndJoin(): Promise<void> {
+    this.update({ locked: false, lock: null, status: 'connecting', error: null })
+    await this.joinTransport()
+  }
+
+  private async joinTransport(): Promise<void> {
+    try {
+      await this.transport.join(this.room, this.handlers)
+      if (this.disposed) return
+      this.joined = true
+      this.syncConnectionInfo()
+      this.appendSystemMessage('已就绪')
+      this.syncParticipantNotifications(this.state.participants)
+      if (this.state.status === 'connecting') {
+        this.update({ status: this.hasPeer() ? 'connected' : 'waiting' })
+      }
+    } catch {
+      if (this.disposed) return
+      this.fail({ code: 'join-failed' })
+    }
+  }
+
   private readonly handlers: ChatTransportHandlers = {
     onMessage: (payload) => {
       if (this.disposed) return
@@ -261,6 +311,7 @@ export class ChatSession {
     },
     onParticipantsChange: (participants) => {
       if (this.disposed) return
+      if (this.state.status === 'locked') return
 
       const previousPeerIds = new Set(
         this.state.participants
@@ -295,6 +346,7 @@ export class ChatSession {
     },
     onError: (error) => {
       if (this.disposed) return
+      if (this.state.status === 'locked') return
       if (this.hasPeer() && !FATAL_ERROR_CODES.has(error.code)) return
       this.fail(error)
     },

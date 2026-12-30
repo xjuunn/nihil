@@ -27,6 +27,19 @@ interface RelayClientRecord {
   readonly lastSeen: number
 }
 
+interface RelayRoomLock {
+  readonly salt: string
+  readonly verifier: string
+}
+
+interface RelayRoomSettings {
+  readonly burnAfterReadMs?: number
+  readonly maxMessages?: number
+}
+
+const BURN_AFTER_READ_OPTIONS_MS: readonly number[] = [5_000, 10_000, 15_000, 20_000, 100_000]
+const MAX_MESSAGES_OPTIONS: readonly number[] = [3, 5, 10, 20, 100]
+
 type RelayEvent =
   | { readonly type: 'presence'; readonly participants: readonly RelayParticipant[] }
   | { readonly type: 'message'; readonly from: string; readonly payload: string }
@@ -61,12 +74,20 @@ export interface RelayBroker {
   heartbeat(room: string, connectionId: string): Promise<void>
   leave(room: string, connectionId: string): Promise<void>
   send(room: string, from: string, payload: string): Promise<void>
+  getLock(room: string): Promise<RelayRoomLock | null>
+  setLock(room: string, lock: RelayRoomLock): Promise<void>
+  getSettings(room: string): Promise<RelayRoomSettings | null>
+  setSettings(room: string, settings: RelayRoomSettings): Promise<void>
   close(): Promise<void>
 }
 
 export interface RelayRuntime {
   readonly kind: RelayBroker['kind']
   health(): Promise<boolean>
+  getLock(room: string): Promise<RelayRoomLock | null>
+  setLock(room: string, lock: RelayRoomLock): Promise<void>
+  getSettings(room: string): Promise<RelayRoomSettings | null>
+  setSettings(room: string, settings: RelayRoomSettings): Promise<void>
   attachSocket(ws: WebSocket): void
   handleHttp(request: IncomingMessage, response: ServerResponse): void
   handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void
@@ -87,6 +108,8 @@ class MemoryRelayBroker implements RelayBroker {
       listeners: Set<(event: RelayEvent) => void>
     }
   >()
+  private readonly locks = new Map<string, RelayRoomLock>()
+  private readonly settings = new Map<string, RelayRoomSettings>()
 
   async health(): Promise<boolean> {
     return true
@@ -149,8 +172,26 @@ class MemoryRelayBroker implements RelayBroker {
     this.publish(state, { type: 'message', from, payload })
   }
 
+  async getLock(room: string): Promise<RelayRoomLock | null> {
+    return this.locks.get(room) ?? null
+  }
+
+  async setLock(room: string, lock: RelayRoomLock): Promise<void> {
+    this.locks.set(room, lock)
+  }
+
+  async getSettings(room: string): Promise<RelayRoomSettings | null> {
+    return this.settings.get(room) ?? null
+  }
+
+  async setSettings(room: string, settings: RelayRoomSettings): Promise<void> {
+    this.settings.set(room, settings)
+  }
+
   async close(): Promise<void> {
     this.rooms.clear()
+    this.locks.clear()
+    this.settings.clear()
   }
 
   private getRoom(room: string) {
@@ -311,6 +352,40 @@ class RedisRelayBroker implements RelayBroker {
     await this.publish(room, { type: 'message', from, payload })
   }
 
+  async getLock(room: string): Promise<RelayRoomLock | null> {
+    await this.ensureConnected()
+    const encoded = await this.publisher.get(lockKey(room))
+    if (!encoded) return null
+
+    try {
+      return parseRelayRoomLock(JSON.parse(encoded) as unknown)
+    } catch {
+      return null
+    }
+  }
+
+  async setLock(room: string, lock: RelayRoomLock): Promise<void> {
+    await this.ensureConnected()
+    await this.publisher.set(lockKey(room), JSON.stringify(lock), 'EX', ROOM_TTL_SECONDS)
+  }
+
+  async getSettings(room: string): Promise<RelayRoomSettings | null> {
+    await this.ensureConnected()
+    const encoded = await this.publisher.get(settingsKey(room))
+    if (!encoded) return null
+
+    try {
+      return parseRelayRoomSettings(JSON.parse(encoded) as unknown)
+    } catch {
+      return null
+    }
+  }
+
+  async setSettings(room: string, settings: RelayRoomSettings): Promise<void> {
+    await this.ensureConnected()
+    await this.publisher.set(settingsKey(room), JSON.stringify(settings), 'EX', ROOM_TTL_SECONDS)
+  }
+
   async close(): Promise<void> {
     this.roomListeners.clear()
     this.publisher.disconnect()
@@ -393,6 +468,22 @@ class UnavailableRelayBroker implements RelayBroker {
     throw new Error('relay unavailable')
   }
 
+  async getLock(): Promise<null> {
+    throw new Error('relay unavailable')
+  }
+
+  async setLock(): Promise<void> {
+    throw new Error('relay unavailable')
+  }
+
+  async getSettings(): Promise<null> {
+    throw new Error('relay unavailable')
+  }
+
+  async setSettings(): Promise<void> {
+    throw new Error('relay unavailable')
+  }
+
   async close(): Promise<void> {
     return
   }
@@ -409,6 +500,10 @@ export function createRelayRuntime(options: CreateRelayOptions = {}): RelayRunti
   return {
     kind: broker.kind,
     health: () => broker.health(),
+    getLock: (room) => broker.getLock(room),
+    setLock: (room, lock) => broker.setLock(room, lock),
+    getSettings: (room) => broker.getSettings(room),
+    setSettings: (room, settings) => broker.setSettings(room, settings),
     attachSocket,
     handleHttp: (request, response) => {
       void handleHttpRequest(request, response, broker)
@@ -584,8 +679,39 @@ async function handleHttpRequest(
     return
   }
 
+  if (request.method === 'POST') {
+    await handleSetRoomConfig(request, response, broker)
+    return
+  }
+
   if (request.method !== 'GET') {
     writeJson(response, 405, { error: 'method-not-allowed' })
+    return
+  }
+
+  const url = new URL(request.url ?? '/', 'http://localhost')
+  const roomParam = url.searchParams.get('room')
+
+  if (roomParam) {
+    const room = validateRoom(roomParam)
+    if (!room) {
+      writeJson(response, 400, { error: 'invalid-room' })
+      return
+    }
+
+    try {
+      const [lock, settings] = await Promise.all([
+        broker.getLock(room),
+        broker.getSettings(room),
+      ])
+      writeJson(response, 200, {
+        locked: lock !== null,
+        ...(lock ? { lock } : {}),
+        ...(settings ? { settings } : {}),
+      })
+    } catch {
+      writeJson(response, 503, { error: 'store-unavailable' })
+    }
     return
   }
 
@@ -599,6 +725,53 @@ async function handleHttpRequest(
   writeJson(response, healthy ? 200 : 503, { ok: healthy, store: broker.kind })
 }
 
+async function handleSetRoomConfig(
+  request: IncomingMessage,
+  response: ServerResponse,
+  broker: RelayBroker,
+): Promise<void> {
+  const body = await readJsonBody(request)
+  if (!isRecord(body) || body.action !== 'set-room-config') {
+    writeJson(response, 400, { error: 'invalid-request' })
+    return
+  }
+
+  const room = typeof body.room === 'string' ? validateRoom(body.room) : null
+  const settings = parseRelayRoomSettings(body.settings)
+  const lock = body.lock === undefined ? null : parseRelayRoomLock(body.lock)
+  if (!room || !settings || (body.lock !== undefined && !lock)) {
+    writeJson(response, 400, { error: 'invalid-request' })
+    return
+  }
+
+  try {
+    await Promise.all([
+      broker.setSettings(room, settings),
+      ...(lock ? [broker.setLock(room, lock)] : []),
+    ])
+    writeJson(response, 200, { ok: true })
+  } catch {
+    writeJson(response, 503, { error: 'store-unavailable' })
+  }
+}
+
+function readJsonBody(request: IncomingMessage): Promise<unknown> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = []
+    request.on('data', (chunk) => {
+      chunks.push(Buffer.from(chunk))
+    })
+    request.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown)
+      } catch {
+        resolve(null)
+      }
+    })
+    request.on('error', () => resolve(null))
+  })
+}
+
 function writeJson(response: ServerResponse, status: number, body: unknown): void {
   const headers = corsHeaders()
   headers['Content-Type'] = 'application/json; charset=utf-8'
@@ -609,7 +782,7 @@ function writeJson(response: ServerResponse, status: number, body: unknown): voi
 export function corsHeaders(): Record<string, string> {
   return {
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'content-type',
     'Access-Control-Max-Age': '86400',
     'Cache-Control': 'no-store',
@@ -649,6 +822,14 @@ function channelFor(room: string): string {
 
 function clientsKey(room: string): string {
   return `nihil:relay:room:${room}:clients`
+}
+
+function lockKey(room: string): string {
+  return `nihil:relay:room:${room}:lock`
+}
+
+function settingsKey(room: string): string {
+  return `nihil:relay:room:${room}:settings`
 }
 
 function encodeClientRecord(record: RelayClientRecord): string {
@@ -767,6 +948,40 @@ function validateDisplayName(value: string): string | null {
 function validatePayload(value: string): string | null {
   if (!value || value.length > MAX_PAYLOAD_LENGTH) return null
   return value
+}
+
+export function parseRelayRoomLock(value: unknown): RelayRoomLock | null {
+  if (!isRecord(value)) return null
+  if (typeof value.salt !== 'string' || typeof value.verifier !== 'string') return null
+  if (!validateLockField(value.salt) || !validateLockField(value.verifier)) return null
+  return { salt: value.salt, verifier: value.verifier }
+}
+
+export function parseRelayRoomSettings(value: unknown): RelayRoomSettings | null {
+  if (!isRecord(value)) return null
+
+  const burn = value.burnAfterReadMs
+  const max = value.maxMessages
+  let burnAfterReadMs: number | undefined
+  let maxMessages: number | undefined
+
+  if (burn !== undefined && burn !== null) {
+    if (typeof burn !== 'number' || !BURN_AFTER_READ_OPTIONS_MS.includes(burn)) return null
+    burnAfterReadMs = burn
+  }
+  if (max !== undefined && max !== null) {
+    if (typeof max !== 'number' || !MAX_MESSAGES_OPTIONS.includes(max)) return null
+    maxMessages = max
+  }
+
+  return {
+    ...(burnAfterReadMs !== undefined ? { burnAfterReadMs } : {}),
+    ...(maxMessages !== undefined ? { maxMessages } : {}),
+  }
+}
+
+function validateLockField(value: string): boolean {
+  return value.length > 0 && value.length <= 128 && /^[A-Za-z0-9_-]+$/.test(value)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

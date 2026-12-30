@@ -2,7 +2,7 @@ import type { ChatPayload } from './ChatMessage'
 import type { ChatRoom, Participant } from './Room'
 import type { ChatControlMessage } from './RoomControl'
 
-export type ConnectionStatus = 'connecting' | 'waiting' | 'connected' | 'error'
+export type ConnectionStatus = 'connecting' | 'waiting' | 'connected' | 'locked' | 'error'
 
 export type ChatConnectionMode = 'p2p' | 'relay'
 

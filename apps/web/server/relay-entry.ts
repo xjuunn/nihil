@@ -1,6 +1,12 @@
 import { upgradeWebSocket } from '@vercel/functions'
 import type { WebSocket } from 'ws'
-import { createRelayRuntime, RELAY_PATH, type RelayRuntime } from './relay.js'
+import {
+  createRelayRuntime,
+  parseRelayRoomLock,
+  parseRelayRoomSettings,
+  RELAY_PATH,
+  type RelayRuntime,
+} from './relay.js'
 
 export { RELAY_PATH }
 
@@ -21,11 +27,59 @@ export function GET(request: Request): Promise<Response> | Response {
     )
   }
 
+  const url = new URL(request.url)
+  const room = url.searchParams.get('room')
+
+  if (room) {
+    if (!isValidRoom(room)) return jsonResponse({ error: 'invalid-room' }, 400)
+
+    const current = getRuntime()
+    return Promise.all([current.getLock(room), current.getSettings(room)])
+      .then(([lock, settings]) =>
+        jsonResponse(
+          {
+            locked: lock !== null,
+            ...(lock ? { lock } : {}),
+            ...(settings ? { settings } : {}),
+          },
+          200,
+        ),
+      )
+      .catch(() => jsonResponse({ error: 'store-unavailable' }, 503))
+  }
+
   return handleHealth(request)
 }
 
-export function POST(): Response {
-  return jsonResponse({ error: 'upgrade-required' }, 426)
+export async function POST(request: Request): Promise<Response> {
+  let body: unknown = null
+  try {
+    body = await request.json()
+  } catch {
+    body = null
+  }
+
+  if (!isRecord(body) || body.action !== 'set-room-config') {
+    return jsonResponse({ error: 'invalid-request' }, 400)
+  }
+
+  const room = typeof body.room === 'string' && isValidRoom(body.room) ? body.room : null
+  const settings = parseRelayRoomSettings(body.settings)
+  const lock = body.lock === undefined ? null : parseRelayRoomLock(body.lock)
+  if (!room || !settings || (body.lock !== undefined && !lock)) {
+    return jsonResponse({ error: 'invalid-request' }, 400)
+  }
+
+  const current = getRuntime()
+  try {
+    await Promise.all([
+      current.setSettings(room, settings),
+      ...(lock ? [current.setLock(room, lock)] : []),
+    ])
+    return jsonResponse({ ok: true }, 200)
+  } catch {
+    return jsonResponse({ error: 'store-unavailable' }, 503)
+  }
 }
 
 export function OPTIONS(): Response {
@@ -48,17 +102,27 @@ function jsonResponse(body: unknown, status: number): Response {
 function corsHeaders(): Record<string, string> {
   return {
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'content-type',
     'Access-Control-Max-Age': '86400',
     'Cache-Control': 'no-store',
   }
 }
 
+const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]{16,128}$/
+
+function isValidRoom(value: string): boolean {
+  return ROOM_ID_PATTERN.test(value)
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 export default {
   fetch(request: Request): Promise<Response> | Response {
     if (request.method === 'GET') return GET(request)
     if (request.method === 'OPTIONS') return OPTIONS()
-    return POST()
+    return POST(request)
   },
 }

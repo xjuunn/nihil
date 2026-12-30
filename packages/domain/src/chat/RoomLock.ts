@@ -5,13 +5,6 @@ export interface RoomLock {
   readonly verifier: string
 }
 
-export interface RoomLockPort {
-  get(roomId: string): Promise<RoomLock | null>
-  set(roomId: string, lock: RoomLock): Promise<void>
-  create(roomId: string, password: string): Promise<RoomLock>
-  verify(roomId: string, lock: RoomLock, password: string): Promise<boolean>
-}
-
 export function parseRoomLock(value: unknown): RoomLock | null {
   if (!isRecord(value)) return null
 
