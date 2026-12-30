@@ -34,14 +34,28 @@ const showComposer = computed(
   () => hasOtherParticipants.value || state.value.status === 'locked',
 )
 const showAloneState = computed(() => state.value.status === 'waiting')
-const aloneConfigText = computed(() => {
-  const parts: string[] = []
+const aloneConfigRows = computed(() => {
   const burnAfterReadMs = state.value.settings.burnAfterReadMs
-  parts.push(`阅后即焚 ${burnAfterReadMs !== undefined ? `${burnAfterReadMs / 1000} 秒` : '关闭'}`)
   const maxMessages = state.value.settings.maxMessages
-  parts.push(`显示消息数量 ${maxMessages !== undefined ? `${maxMessages} 条` : '不限制'}`)
-  parts.push(state.value.lock ? '已加密' : '未加密')
-  return parts.join(' · ')
+  const maxParticipants = state.value.maxParticipants
+  return [
+    {
+      label: '阅后即焚',
+      value: burnAfterReadMs !== undefined ? `${burnAfterReadMs / 1000} 秒` : '关闭',
+    },
+    {
+      label: '消息数量',
+      value: maxMessages !== undefined ? `${maxMessages} 条` : '不限制',
+    },
+    {
+      label: '人数上限',
+      value: maxParticipants !== undefined ? `${maxParticipants} 人` : '不限',
+    },
+    {
+      label: '加密状态',
+      value: state.value.lock ? '已加密' : '未加密',
+    },
+  ]
 })
 const errorMessage = computed(() =>
   state.value.status === 'error' && state.value.error
@@ -49,6 +63,7 @@ const errorMessage = computed(() =>
     : null,
 )
 const copiedRoomId = ref(false)
+const copyButton = ref<HTMLButtonElement | null>(null)
 let copyTimer: number | null = null
 
 type PresenceAnimationParams = Parameters<typeof animate>[1]
@@ -300,10 +315,24 @@ async function copyRoomId(): Promise<void> {
   if (!copied) return
 
   copiedRoomId.value = true
+  pulseCopyButton()
   if (copyTimer !== null) window.clearTimeout(copyTimer)
   copyTimer = window.setTimeout(() => {
     copiedRoomId.value = false
   }, 1200)
+}
+
+function pulseCopyButton(): void {
+  const button = copyButton.value
+  if (!button || prefersReducedMotion()) return
+  animate(button, {
+    scale: [1, 0.94, 1],
+    duration: 260,
+    ease: 'outBack',
+    onComplete: () => {
+      button.style.transform = ''
+    },
+  })
 }
 
 function animateAloneEnter(element: Element, done: () => void): void {
@@ -325,7 +354,7 @@ function animateAloneEnter(element: Element, done: () => void): void {
     {
       opacity: [0, 1],
       translateY: [8, 0],
-      duration: 360,
+      duration: 340,
       ease: 'outExpo',
     },
     () => {
@@ -453,33 +482,78 @@ onUnmounted(() => {
         >
           <section
             v-if="showAloneState"
-            class="absolute inset-0 z-10 flex flex-col items-center justify-center px-2 pb-[15vh] text-center"
+            class="absolute inset-0 z-10 flex items-center justify-center px-6 pb-[12vh]"
             aria-label="房间信息"
           >
-            <p class="text-xs leading-relaxed text-muted">{{ aloneConfigText }}</p>
-            <p class="mt-2 max-w-full break-all font-mono text-xs text-muted/70">
-              {{ state.roomId }}
-            </p>
-            <button
-              type="button"
-              class="mt-5 inline-flex items-center gap-2 rounded-full bg-panel px-5 py-3 text-sm font-medium text-ink transition hover:bg-ink/10 active:scale-95"
-              @click="copyRoomId"
-            >
+            <div class="flex w-full max-w-xs flex-col items-center text-center">
               <svg
                 viewBox="0 0 24 24"
-                class="size-4"
+                class="size-7 text-ink/80"
                 fill="none"
                 stroke="currentColor"
-                stroke-width="2"
+                stroke-width="1.8"
                 stroke-linecap="round"
                 stroke-linejoin="round"
                 aria-hidden="true"
               >
-                <rect x="9" y="9" width="11" height="11" rx="2" />
-                <path d="M5 15V6a2 2 0 0 1 2-2h9" />
+                <path d="M10 13a5 5 0 0 0 7.07 0l2-2a5 5 0 0 0-7.07-7.07l-1.1 1.1" />
+                <path d="M14 11a5 5 0 0 0-7.07 0l-2 2a5 5 0 0 0 7.07 7.07l1.1-1.1" />
               </svg>
-              {{ copiedRoomId ? '已复制' : '复制房间 ID' }}
-            </button>
+
+              <h2 class="mt-3 text-lg font-medium text-ink">房间信息</h2>
+
+              <dl class="mt-6 flex w-full max-w-[15rem] flex-col gap-2.5">
+                <div
+                  v-for="row in aloneConfigRows"
+                  :key="row.label"
+                  class="flex items-center justify-between gap-6"
+                >
+                  <dt class="text-xs text-muted">{{ row.label }}</dt>
+                  <dd class="text-sm text-ink">{{ row.value }}</dd>
+                </div>
+              </dl>
+
+              <div class="mt-6 flex w-full max-w-[15rem] flex-col items-start gap-1 text-left">
+                <span class="text-xs text-muted">房间 ID</span>
+                <span class="break-all font-mono text-sm text-ink">{{ state.roomId }}</span>
+              </div>
+
+              <button
+                ref="copyButton"
+                type="button"
+                class="mt-6 inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium text-ink transition hover:opacity-70 active:scale-95"
+                @click="copyRoomId"
+              >
+                <svg
+                  v-if="copiedRoomId"
+                  viewBox="0 0 24 24"
+                  class="size-4"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M5 12.5l4.5 4.5L19 7.5" />
+                </svg>
+                <svg
+                  v-else
+                  viewBox="0 0 24 24"
+                  class="size-4"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect x="9" y="9" width="11" height="11" rx="2" />
+                  <path d="M5 15V6a2 2 0 0 1 2-2h9" />
+                </svg>
+                {{ copiedRoomId ? '已复制' : '复制房间 ID' }}
+              </button>
+            </div>
           </section>
         </Transition>
 

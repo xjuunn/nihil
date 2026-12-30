@@ -4,12 +4,15 @@ import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   BURN_AFTER_READ_OPTIONS_MS,
   MAX_MESSAGES_OPTIONS,
+  MAX_ROOM_PARTICIPANTS,
   MAX_ROOM_PASSWORD_LENGTH,
+  MIN_ROOM_PARTICIPANTS,
   type BurnAfterReadMs,
   type MaxMessages,
   type RoomConfigInput,
 } from '@nihil/domain'
 import OptionTabs from './OptionTabs.vue'
+import StepSlider from './StepSlider.vue'
 
 const props = defineProps<{
   open: boolean
@@ -34,6 +37,7 @@ const closeButton = ref<HTMLButtonElement | null>(null)
 const password = ref('')
 const burnAfterReadMs = ref<BurnAfterReadMs>(20_000)
 const maxMessages = ref<MaxMessages>(20)
+const maxParticipants = ref<number>(MIN_ROOM_PARTICIPANTS)
 const busy = ref(false)
 
 function prefersReducedMotion(): boolean {
@@ -127,6 +131,7 @@ async function submit(): Promise<void> {
     const ok = await props.create({
       ...(trimmedPassword ? { password: trimmedPassword } : {}),
       settings,
+      maxParticipants: maxParticipants.value,
     })
     if (ok) emit('close')
   } finally {
@@ -146,6 +151,7 @@ watch(
       password.value = ''
       burnAfterReadMs.value = 20_000
       maxMessages.value = 20
+      maxParticipants.value = MIN_ROOM_PARTICIPANTS
       mounted.value = true
       void nextTick(() => {
         animateIn()
@@ -246,6 +252,13 @@ onUnmounted(() => {
               label="显示消息数量"
             />
           </div>
+
+          <StepSlider
+            v-model="maxParticipants"
+            :min="MIN_ROOM_PARTICIPANTS"
+            :max="MAX_ROOM_PARTICIPANTS"
+            label="限制人数"
+          />
 
           <button
             type="submit"

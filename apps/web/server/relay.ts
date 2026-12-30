@@ -39,6 +39,8 @@ interface RelayRoomSettings {
 
 const BURN_AFTER_READ_OPTIONS_MS: readonly number[] = [5_000, 10_000, 15_000, 20_000, 100_000]
 const MAX_MESSAGES_OPTIONS: readonly number[] = [3, 5, 10, 20, 100]
+const MIN_ROOM_PARTICIPANTS = 2
+const MAX_ROOM_PARTICIPANTS = 10
 
 type RelayEvent =
   | { readonly type: 'presence'; readonly participants: readonly RelayParticipant[] }
@@ -78,6 +80,8 @@ export interface RelayBroker {
   setLock(room: string, lock: RelayRoomLock): Promise<void>
   getSettings(room: string): Promise<RelayRoomSettings | null>
   setSettings(room: string, settings: RelayRoomSettings): Promise<void>
+  getMaxParticipants(room: string): Promise<number | null>
+  setMaxParticipants(room: string, maxParticipants: number): Promise<void>
   close(): Promise<void>
 }
 
@@ -88,6 +92,8 @@ export interface RelayRuntime {
   setLock(room: string, lock: RelayRoomLock): Promise<void>
   getSettings(room: string): Promise<RelayRoomSettings | null>
   setSettings(room: string, settings: RelayRoomSettings): Promise<void>
+  getMaxParticipants(room: string): Promise<number | null>
+  setMaxParticipants(room: string, maxParticipants: number): Promise<void>
   attachSocket(ws: WebSocket): void
   handleHttp(request: IncomingMessage, response: ServerResponse): void
   handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void
@@ -110,6 +116,7 @@ class MemoryRelayBroker implements RelayBroker {
   >()
   private readonly locks = new Map<string, RelayRoomLock>()
   private readonly settings = new Map<string, RelayRoomSettings>()
+  private readonly maxParticipants = new Map<string, number>()
 
   async health(): Promise<boolean> {
     return true
@@ -137,6 +144,17 @@ class MemoryRelayBroker implements RelayBroker {
     this.prune(state)
 
     if (!state.clients.has(connectionId) && state.clients.size >= MAX_CONNECTIONS_PER_ROOM) {
+      throw new Error('room-full')
+    }
+
+    const uniqueClientIds = new Set<string>()
+    for (const record of state.clients.values()) uniqueClientIds.add(record.clientId)
+    const maxParticipants = this.maxParticipants.get(room)
+    if (
+      maxParticipants !== undefined &&
+      !uniqueClientIds.has(clientId) &&
+      uniqueClientIds.size >= maxParticipants
+    ) {
       throw new Error('room-full')
     }
 
@@ -188,10 +206,19 @@ class MemoryRelayBroker implements RelayBroker {
     this.settings.set(room, settings)
   }
 
+  async getMaxParticipants(room: string): Promise<number | null> {
+    return this.maxParticipants.get(room) ?? null
+  }
+
+  async setMaxParticipants(room: string, maxParticipants: number): Promise<void> {
+    this.maxParticipants.set(room, maxParticipants)
+  }
+
   async close(): Promise<void> {
     this.rooms.clear()
     this.locks.clear()
     this.settings.clear()
+    this.maxParticipants.clear()
   }
 
   private getRoom(room: string) {
@@ -305,11 +332,20 @@ class RedisRelayBroker implements RelayBroker {
   ): Promise<readonly RelayParticipant[]> {
     await this.ensureConnected()
     const key = clientsKey(room)
-    await this.pruneAndRead(room)
+    const { participants: currentParticipants } = await this.pruneAndRead(room)
 
     const existing = await this.publisher.hexists(key, connectionId)
     const connectionCount = await this.publisher.hlen(key)
     if (!existing && connectionCount >= MAX_CONNECTIONS_PER_ROOM) {
+      throw new Error('room-full')
+    }
+
+    const maxParticipants = await this.readMaxParticipants(room)
+    if (
+      maxParticipants !== null &&
+      !currentParticipants.some((participant) => participant.id === clientId) &&
+      currentParticipants.length >= maxParticipants
+    ) {
       throw new Error('room-full')
     }
 
@@ -384,6 +420,22 @@ class RedisRelayBroker implements RelayBroker {
   async setSettings(room: string, settings: RelayRoomSettings): Promise<void> {
     await this.ensureConnected()
     await this.publisher.set(settingsKey(room), JSON.stringify(settings), 'EX', ROOM_TTL_SECONDS)
+  }
+
+  async getMaxParticipants(room: string): Promise<number | null> {
+    await this.ensureConnected()
+    return this.readMaxParticipants(room)
+  }
+
+  async setMaxParticipants(room: string, maxParticipants: number): Promise<void> {
+    await this.ensureConnected()
+    await this.publisher.set(maxParticipantsKey(room), String(maxParticipants), 'EX', ROOM_TTL_SECONDS)
+  }
+
+  private async readMaxParticipants(room: string): Promise<number | null> {
+    const raw = await this.publisher.get(maxParticipantsKey(room))
+    if (raw === null) return null
+    return parseRelayMaxParticipants(Number(raw))
   }
 
   async close(): Promise<void> {
@@ -484,6 +536,14 @@ class UnavailableRelayBroker implements RelayBroker {
     throw new Error('relay unavailable')
   }
 
+  async getMaxParticipants(): Promise<null> {
+    throw new Error('relay unavailable')
+  }
+
+  async setMaxParticipants(): Promise<void> {
+    throw new Error('relay unavailable')
+  }
+
   async close(): Promise<void> {
     return
   }
@@ -504,6 +564,8 @@ export function createRelayRuntime(options: CreateRelayOptions = {}): RelayRunti
     setLock: (room, lock) => broker.setLock(room, lock),
     getSettings: (room) => broker.getSettings(room),
     setSettings: (room, settings) => broker.setSettings(room, settings),
+    getMaxParticipants: (room) => broker.getMaxParticipants(room),
+    setMaxParticipants: (room, maxParticipants) => broker.setMaxParticipants(room, maxParticipants),
     attachSocket,
     handleHttp: (request, response) => {
       void handleHttpRequest(request, response, broker)
@@ -595,16 +657,17 @@ function handleSocket(ws: WebSocket, broker: RelayBroker): void {
           }
           if (event.from !== connectionId) send({ type: 'message', payload: event.payload })
         })
-        joined = true
         const participants = await broker.join(room, connectionId, clientId, displayName)
+        joined = true
         if (ws.readyState !== WebSocket.OPEN) {
           await broker.leave(room, connectionId).catch(() => undefined)
           return
         }
         send({ type: 'presence', participants })
-      } catch {
+      } catch (error) {
         await cleanup()
-        send({ type: 'error', code: 'relay-failed' })
+        const code = error instanceof Error && error.message === 'room-full' ? 'room-full' : 'relay-failed'
+        send({ type: 'error', code })
         ws.close()
       }
       return
@@ -700,14 +763,16 @@ async function handleHttpRequest(
     }
 
     try {
-      const [lock, settings] = await Promise.all([
+      const [lock, settings, maxParticipants] = await Promise.all([
         broker.getLock(room),
         broker.getSettings(room),
+        broker.getMaxParticipants(room),
       ])
       writeJson(response, 200, {
         locked: lock !== null,
         ...(lock ? { lock } : {}),
         ...(settings ? { settings } : {}),
+        ...(maxParticipants !== null ? { maxParticipants } : {}),
       })
     } catch {
       writeJson(response, 503, { error: 'store-unavailable' })
@@ -739,7 +804,14 @@ async function handleSetRoomConfig(
   const room = typeof body.room === 'string' ? validateRoom(body.room) : null
   const settings = parseRelayRoomSettings(body.settings)
   const lock = body.lock === undefined ? null : parseRelayRoomLock(body.lock)
-  if (!room || !settings || (body.lock !== undefined && !lock)) {
+  const maxParticipants =
+    body.maxParticipants === undefined ? null : parseRelayMaxParticipants(body.maxParticipants)
+  if (
+    !room ||
+    !settings ||
+    (body.lock !== undefined && !lock) ||
+    (body.maxParticipants !== undefined && maxParticipants === null)
+  ) {
     writeJson(response, 400, { error: 'invalid-request' })
     return
   }
@@ -748,6 +820,7 @@ async function handleSetRoomConfig(
     await Promise.all([
       broker.setSettings(room, settings),
       ...(lock ? [broker.setLock(room, lock)] : []),
+      ...(maxParticipants !== null ? [broker.setMaxParticipants(room, maxParticipants)] : []),
     ])
     writeJson(response, 200, { ok: true })
   } catch {
@@ -830,6 +903,10 @@ function lockKey(room: string): string {
 
 function settingsKey(room: string): string {
   return `nihil:relay:room:${room}:settings`
+}
+
+function maxParticipantsKey(room: string): string {
+  return `nihil:relay:room:${room}:max-participants`
 }
 
 function encodeClientRecord(record: RelayClientRecord): string {
@@ -955,6 +1032,12 @@ export function parseRelayRoomLock(value: unknown): RelayRoomLock | null {
   if (typeof value.salt !== 'string' || typeof value.verifier !== 'string') return null
   if (!validateLockField(value.salt) || !validateLockField(value.verifier)) return null
   return { salt: value.salt, verifier: value.verifier }
+}
+
+export function parseRelayMaxParticipants(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isInteger(value)) return null
+  if (value < MIN_ROOM_PARTICIPANTS || value > MAX_ROOM_PARTICIPANTS) return null
+  return value
 }
 
 export function parseRelayRoomSettings(value: unknown): RelayRoomSettings | null {

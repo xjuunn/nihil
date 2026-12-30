@@ -68,8 +68,9 @@ export class FallbackChatTransport implements ChatTransport {
       }
       if (this.hasPrimaryPeer()) this.clearFallbackTimer()
       else this.scheduleRelayProbe()
-    } catch {
+    } catch (error) {
       if (this.closed) throw new Error('chat transport closed')
+      if (error instanceof Error && error.message === 'room-full') throw error
       this.primaryFailed = true
       const activated = await this.fallbackToRelay(false)
       if (!activated) throw new Error('all transports failed')
@@ -170,6 +171,10 @@ export class FallbackChatTransport implements ChatTransport {
     onError: (error) => {
       if (this.closed || this.active !== 'primary') return
       if (NON_FALLBACK_ERROR_CODES.has(error.code) || this.hasPrimaryPeer()) {
+        if (error.code === 'room-full') {
+          this.clearFallbackTimer()
+          this.primaryFailed = true
+        }
         this.handlers?.onError(error)
         return
       }
@@ -208,6 +213,12 @@ export class FallbackChatTransport implements ChatTransport {
     onError: (error) => {
       if (this.closed) return
       if (this.active === 'relay') {
+        this.handlers?.onError(error)
+        return
+      }
+      if (NON_FALLBACK_ERROR_CODES.has(error.code)) {
+        this.clearFallbackTimer()
+        this.primaryFailed = true
         this.handlers?.onError(error)
         return
       }

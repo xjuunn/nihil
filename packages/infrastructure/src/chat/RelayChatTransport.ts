@@ -222,8 +222,9 @@ export class RelayChatTransport implements ChatTransport {
           return
         }
 
-        this.emitError({ code: 'relay-failed' })
-        if (!established) rejectOnce(new Error('relay server error'))
+        const code = frame.code === 'room-full' ? 'room-full' : 'relay-failed'
+        this.emitError({ code })
+        if (!established) rejectOnce(new Error(code))
       })
 
       socket.addEventListener('close', () => {

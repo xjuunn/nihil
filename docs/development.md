@@ -90,7 +90,7 @@ npm install
 - 显示名与改名通知：显示名由组合根从 `sessionStorage` 的会话身份键加载（默认 4 位随机字符），用户在首页修改后经 `normalizeDisplayName` 校验（去首尾空白、非空、最长 64 字符）写回同一身份键（`clientId` 不变）；进入房间时作为传输层显示名。本端改名仍由 `ChatSession.updateDisplayName()` 追加“你已将名字改为 XXXX”，对端按 participant id 识别并追加“旧名字 改名为 新名字”，不产生误报的加入/离开通知。
 - 通话、防截屏/录屏：后续新增独立端口，不要扩展 `ChatTransport`。
 
-当前已实现两页结构（首页 `/` 与聊天页 `/room/<房间ID>`）、首页创建/加入房间抽屉与房间配置持久化、文本消息、发送/已读回执（单/双对钩）、系统通知（加入/离开、显示名与房间设置变更）、首页显示并修改名字、消息消失渐变动画、应用层端到端加密、房间密码（创建时设置，进入前输入密码门控）、P2P/中继自动降级；其他字段是扩展点，不代表功能已经完成。实现任何一项功能时，同步更新 `docs/architecture.md`、`docs/design.md`、`AGENTS.md` 与用户向说明（如涉及）。
+当前已实现两页结构（首页 `/` 与聊天页 `/room/<房间ID>`）、首页创建/加入房间抽屉与房间配置持久化、文本消息、发送/已读回执（单/双对钩）、系统通知（加入/离开、显示名与房间设置变更）、首页显示并修改名字、消息消失渐变动画、应用层端到端加密、房间密码（创建时设置，进入前输入密码门控）、房间人数限制（2–10）、P2P/中继自动降级；其他字段是扩展点，不代表功能已经完成。实现任何一项功能时，同步更新 `docs/architecture.md`、`docs/design.md`、`AGENTS.md` 与用户向说明（如涉及）。
 
 ## 8. 新增 workspace 的步骤
 
@@ -124,14 +124,15 @@ npm run build
 
 1. 打开 `http://localhost:3003/` 显示首页：顶部显示当前用户名字（首次为随机 4 位字符），下方为两列网格“创建房间”“加入房间”卡片；首页符合深色 Material 3 风格、无横向滚动。
 2. 点击名字可编辑并保存；刷新后名字保持，`sessionStorage` 仅保留会话身份键 `nihil:session-identity:v1` 且 `clientId` 不变；`localStorage`、`IndexedDB`、Cookie 无新增数据。
-3. 创建房间：点击“创建房间”打开抽屉，包含“加密密码（选填）”、“阅后即焚”（5/10/15/20/100 秒）与“显示消息数量”（3/5/10/20/100 条）两组 tabs 单选，选中项有滑动高亮；点击“创建”后跳转到 `/room/<房间ID>`，配置保存到 `/api/relay`（哈希房间 ID）。
+3. 创建房间：点击“创建房间”打开抽屉，包含“加密密码（选填）”、“阅后即焚”（5/10/15/20/100 秒）、“显示消息数量”（3/5/10/20/100 条）两组 tabs 单选与“限制人数”可拖拽 step 滑块（2–10 人，默认 2），选中项有滑动高亮；点击“创建”后跳转到 `/room/<房间ID>`，配置保存到 `/api/relay`（哈希房间 ID）。
 4. 加入房间：点击“加入房间”打开抽屉，包含房间 ID 输入框与“加入”按钮；输入合法房间 ID 后跳转到 `/room/<房间ID>`。
 5. 聊天页不显示右上角菜单/状态/设置/加密面板；房间内只有自己且未锁定时隐藏输入框与发送按钮，显示水平居中、垂直居中偏上的房间信息（灰色小字显示阅后即焚/显示消息数量/加密状态与房间 ID），下方“复制房间 ID”按钮点击后可复制房间 ID 并短暂显示“已复制”；有其他人加入时房间信息隐藏并显示聊天记录；没有中心指示灯或“说点什么吧”等文案。
 6. 两个页面使用同一 `/room/<房间ID>` 可以建立连接，双方显示“XXXX 加入了房间”系统通知，输入框与发送按钮通过 anime.js 高度折叠 + 淡入淡出 + 轻位移动画出现（约 `240ms`，无横向滚动、消息区不重叠），可以互相收发消息；系统通知水平居中、小号弱化文字、无气泡/边框；普通消息左右对齐。
 7. 对方离开后，输入框与发送按钮播放退场动画（约 `180ms`，结束后节点移除）的同时显示“XXXX 离开了房间”；己方尚未被对方阅读的 `sending` / `sent` / `delivered` 非系统消息同时移除并播放退场动画，已读消息与系统通知保留；其他成员全部离开后输入框与发送按钮再次隐藏，消息区恢复安全区留白且滚动保持贴底。
 8. 刷新后消息清空，显示名保持不变；连续刷新不会产生大量随机名字加入/离开通知（同名在 `8000ms` 内重新加入时撤销短暂出现的离开通知并抑制加入通知）。
 9. 加密：在首页创建房间时设置密码，创建者跳转到聊天页后直接进入房间（密码只在内存中）；刷新页面或离开后重新进入必须重新输入密码。其他成员打开同一 `/room/<房间ID>` 时显示“该房间已加密，请输入房间密码”，在底部输入框提交正确密码前不广播加入、不能收发消息；错误密码显示“密码错误，请重试”，正确密码后显示“已就绪”。
-10. 房间配置持久化：创建房间后刷新任意成员页面或所有成员离线后再进入，`GET /api/relay?room=<哈希房间ID>` 仍返回保存的 `settings` 与 `lock`，聊天页继续应用阅后即焚与消息数量限制。
+10. 房间配置持久化：创建房间后刷新任意成员页面或所有成员离线后再进入，`GET /api/relay?room=<哈希房间ID>` 仍返回保存的 `settings`、`lock` 与 `maxParticipants`，聊天页继续应用阅后即焚、消息数量与人数上限。
+10.1 人数限制：在首页创建房间时将“限制人数”设为 2；进入房间后另外两人打开同一 `/room/<房间ID>`，仅前一位能加入，第三位被拒绝并显示“房间人数已满”（P2P 与中继路径均如此）；同一成员刷新/改名不会占用额外名额。
 11. 发送方消息状态对钩：A 发送文本消息成功后，仅消息列表最后一条显示小号半透明单对钩（`aria-label="已发送"`）；B 页面处于前台可见、窗口聚焦且消息进入消息区可视范围后，A 的最后一条消息变为双对钩（`aria-label="已读"`）；较早的消息、系统通知与对方消息不显示对钩；`sending` / `failed` 不显示对钩。
 12. 后台/失焦不误判已读：B 标签页在后台或手机浏览器切到后台（`document.visibilityState === 'hidden'`、`document.hasFocus() === false`）时，A 发送消息后 B 可收到消息但 A 的最后一条消息保持单对钩，不发送回执；切回 B 标签页并看到消息后才变为双对钩。
 13. 阅后即焚从已读后计时：开启阅后即焚后，若 B 在后台、失焦、暂停脚本或暂时断网，A 发送消息等待超过焚毁时长仍保持单对钩且不消失，B 本端也不开始计时；B 回到前台并实际看到消息后，A 的最后一条消息变为双对钩，随后双方各自从已读时刻起计时并在到期后自动消失；系统通知同样仅在页面活跃且可见时本地标记已读并在到期后隐藏；后台或不可见时不提前计时、不显示对钩、不发送回执。
@@ -140,7 +141,7 @@ npm run build
 16. 元素显示与隐藏（聊天页输入区、消息、错误文本、首页创建/加入抽屉与遮罩）均通过 anime.js 进入/退出动画完成，退出完成后才移除节点；输入区为高度折叠 + 淡入淡出 + 轻位移，主消息区内边距同步过渡；动效轻盈克制、类似 iOS，无强烈弹跳/旋转/闪烁；`prefers-reduced-motion` 下直接显示最终状态且功能正常。
 17. 消息消失动画：阅后即焚到期、“最后 N 条”裁剪或对方离开导致己方未读消息被移除时，先保留节点播放 anime.js 退场动画（透明度 `1 → 0`、高度从实测值折叠到 `0`、轻微上移约 `4px`，约 `220ms`、`outQuad`，存在后续兄弟节点时用负 `marginBottom` 抵消列表 `row-gap`），动画完成后才从 DOM 移除；`prefers-reduced-motion` 下直接移除节点。
 18. 错误状态只显示一行小号错误文字，不出现卡片或边框。
-19. `GET http://localhost:3003/api/relay` 返回 `{"ok":true,"store":"memory"}`；`GET /api/relay?room=<哈希房间ID>` 返回 `{"locked":false,"settings":{...}}` 或 `{"locked":true,"lock":{...},"settings":{...}}`；`POST /api/relay` 接收 `{"action":"set-room-config","room":"...","settings":{"burnAfterReadMs":10000,"maxMessages":10},"lock":{"salt":"...","verifier":"..."}}`（`lock` 可省略）并返回 `{"ok":true}`。打开聊天页时会发起一次房间配置查询 GET，但不建立 WebSocket；P2P 正常时不应出现 `/api/relay` WebSocket 连接，只有 P2P 失败或 5000ms 宽限后仍无对端时才建立。
+19. `GET http://localhost:3003/api/relay` 返回 `{"ok":true,"store":"memory"}`；`GET /api/relay?room=<哈希房间ID>` 返回 `{"locked":false,"settings":{...},"maxParticipants":2}` 或 `{"locked":true,"lock":{...},"settings":{...},"maxParticipants":2}`；`POST /api/relay` 接收 `{"action":"set-room-config","room":"...","settings":{"burnAfterReadMs":10000,"maxMessages":10},"lock":{"salt":"...","verifier":"..."},"maxParticipants":2}`（`lock` 可省略，`maxParticipants` 取值 2–10）并返回 `{"ok":true}`；超员时 WebSocket 返回 `{"type":"error","code":"room-full"}`。打开聊天页时会发起一次房间配置查询 GET，但不建立 WebSocket；P2P 正常时不应出现 `/api/relay` WebSocket 连接，只有 P2P 失败或 5000ms 宽限后仍无对端时才建立。
 20. 阻断外部 `wss://`（不要阻断 localhost）后，两个页面在数秒内自动切换到 `/api/relay` WebSocket，仍显示加入/离开通知并可双向收发消息；抓包确认 WebSocket `message` 帧的 `payload` 是密文而不是聊天明文，且没有周期性 HTTP 轮询；房间设置与已读回执控制消息以 `c.` 前缀密文负载传输。
 21. 生产/预览环境配置 Upstash Redis（`REDIS_URL`）后，`GET /api/relay` 返回 `{"ok":true,"store":"redis"}`；未配置 Redis 返回 503，P2P 仍可工作。模拟阻断公网信令时，Trystero 自身的 WebSocket 网络错误可忽略。
 22. 内容保护：聊天页消息文本与图片无法被鼠标拖选、双击或触摸长按选中；右键不弹出上下文菜单；Ctrl/Cmd+A/C/X 无效；将文本、图片、文件或链接拖入页面不会插入输入框、打开文件或跳转；输入框仍可正常输入、移动光标、粘贴与发送。
@@ -181,7 +182,7 @@ REDIS_URL=rediss://...
 - 在 Vercel 项目的 Environment Variables 中为 Production 与 Preview 配置 `REDIS_URL`；修改后重新部署。
 - 生产/预览环境未配置 `REDIS_URL` 时，`/api/relay` 返回 503；P2P 仍可工作，但无法降级。
 - 健康检查：`GET https://<domain>/api/relay`，正常返回 `{"ok":true,"store":"redis"}`。
-- 客户端协议：WebSocket 连接 `wss://<domain>/api/relay`，发送 `join` / `rename` / `message` / `heartbeat` / `leave` 帧，接收 `presence` / `message` / `error` 帧；`rename` 用于用户修改显示名后更新连接记录并广播 `presence`；房间设置、已读回执等控制消息复用 `message` 帧，`payload` 为 `c.` 前缀的密文字符串，服务端保持不透明转发，无需修改服务端协议；`GET /api/relay`（无参数）为健康检查，`GET /api/relay?room=<哈希房间ID>` 返回 `{ locked, lock?, settings? }`，`POST /api/relay` 接收 `set-room-config` 保存房间设置与可选房间锁；支持 CORS `*`。
+- 客户端协议：WebSocket 连接 `wss://<domain>/api/relay`，发送 `join` / `rename` / `message` / `heartbeat` / `leave` 帧，接收 `presence` / `message` / `error` 帧；`rename` 用于用户修改显示名后更新连接记录并广播 `presence`；房间设置、已读回执等控制消息复用 `message` 帧，`payload` 为 `c.` 前缀的密文字符串，服务端保持不透明转发；`join` 时服务端按房间 `maxParticipants` 校验唯一 clientId 数量，超限返回 `error` 帧 `room-full`；`GET /api/relay`（无参数）为健康检查，`GET /api/relay?room=<哈希房间ID>` 返回 `{ locked, lock?, settings?, maxParticipants? }`，`POST /api/relay` 接收 `set-room-config` 保存房间设置、可选房间锁与人数上限；支持 CORS `*`。
 - 中继只临时保存哈希后的房间 ID、随机客户端 ID、显示名（默认 4 位，可在设置中自定义）、时间戳与在线状态；密文仅通过 Redis Pub/Sub 实时转发，不保存聊天历史。客户端使用 `sessionStorage` 中同一会话的客户端 ID 与显示名，刷新后同一客户端 ID 直接覆盖旧记录，避免中继残留重复成员。
 - 中继同时以哈希后的房间 ID 保存房间设置与房间锁（salt + PBKDF2 verifier，TTL 24h），不含明文密码；`/api/relay` 是公开 WebSocket 端点，没有账号体系；Vercel 与 Upstash 可见客户端 IP 与请求元数据。不要对外宣称“完全匿名”或“任何网络环境都能连接”。
 - 生产环境必须使用 HTTPS（Web Crypto、WebRTC 与 WSS 需要安全上下文）。

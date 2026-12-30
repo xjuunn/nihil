@@ -35,6 +35,7 @@ export interface ChatState {
   readonly error: ChatError | null
   readonly lock: RoomLock | null
   readonly locked: boolean
+  readonly maxParticipants?: number
 }
 
 export interface ChatSessionOptions {
@@ -99,6 +100,9 @@ export class ChatSession {
       error: null,
       lock: null,
       locked: false,
+      ...(room.policy.maxParticipants !== undefined
+        ? { maxParticipants: room.policy.maxParticipants }
+        : {}),
     }
   }
 
@@ -121,6 +125,15 @@ export class ChatSession {
 
     if (config && !settingsEqual(this.state.settings, config.settings)) {
       this.update({ settings: config.settings })
+    }
+
+    const maxParticipants = config?.maxParticipants
+    if (maxParticipants !== undefined && maxParticipants !== this.room.policy.maxParticipants) {
+      this.room = {
+        ...this.room,
+        policy: { ...this.room.policy, maxParticipants },
+      }
+      this.update({ maxParticipants })
     }
 
     const lock = config?.lock ?? null
@@ -292,6 +305,7 @@ export class ChatSession {
       }
     } catch {
       if (this.disposed) return
+      if (this.state.status === 'error' && this.state.error) return
       this.fail({ code: 'join-failed' })
     }
   }

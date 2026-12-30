@@ -11,9 +11,9 @@
 - 使用 DDD 分层，保证领域逻辑与 Vue、Trystero、浏览器平台解耦。
 - 默认不依赖自建后端、账号体系或聊天记录持久化；当 WebRTC P2P 不可用时，自动降级到 Vercel Function + Upstash Redis 的 `/api/relay` WebSocket 密文中继。
 - 界面为全局深色、一体化、极简，不提供浅色主题。
-- 当前实现两页结构（首页 `/` 与聊天页 `/room/<房间ID>`）、首页创建/加入房间抽屉与房间配置持久化、文本消息、发送/已读回执（单/双对钩）、本地系统通知（加入/离开房间、显示名与房间设置变更）、首页显示并修改自己的名字、消息消失渐变动画、应用层 AES-GCM 端到端加密、房间密码（创建时设置，进入前输入密码门控）与 P2P/中继自动降级；房间策略、消息模型、传输端口和加密端口已为后续功能预留扩展点。
+- 当前实现两页结构（首页 `/` 与聊天页 `/room/<房间ID>`）、首页创建/加入房间抽屉与房间配置持久化、文本消息、发送/已读回执（单/双对钩）、本地系统通知（加入/离开房间、显示名与房间设置变更）、首页显示并修改自己的名字、消息消失渐变动画、应用层 AES-GCM 端到端加密、房间密码（创建时设置，进入前输入密码门控）、房间人数限制（2–10）与 P2P/中继自动降级；房间策略、消息模型、传输端口和加密端口已为后续功能预留扩展点。
 
-未来目标包括：私聊/群聊、房间人数限制、图片/视频/语音/文件/表情、引用、撤回、输入状态、语音/视频通话、防截屏/录屏等。这些能力不需要推翻现有架构，按本文档的扩展点逐步接入。
+未来目标包括：私聊/群聊、图片/视频/语音/文件/表情、引用、撤回、输入状态、语音/视频通话、防截屏/录屏等。这些能力不需要推翻现有架构，按本文档的扩展点逐步接入。
 
 ## 2. Monorepo 布局
 
@@ -90,7 +90,7 @@
 | `chat/RoomSettings.ts` | 房间级动态设置（阅后即焚、消息数量）、选项常量、更新版本模型与接收校验 |
 | `chat/RoomControl.ts` | 控制消息联合类型（`room-lock` / `room-settings` / `read-receipt`）与接收校验 |
 | `chat/RoomLock.ts` | 房间锁模型（salt + PBKDF2 verifier）与校验 |
-| `chat/RoomConfig.ts` | 房间配置快照（锁 + 设置）与 `RoomConfigPort`（加载/创建/校验密码） |
+| `chat/RoomConfig.ts` | 房间配置快照（锁 + 设置 + 人数上限）、`RoomConfigPort`（加载/创建/校验密码）与人数上限校验（2–10） |
 | `chat/ChatTransport.ts` | 传输端口、连接状态、错误码、传输回调、控制消息收发、显示名更新 |
 | `chat/MessageCipher.ts` | 消息与控制消息加密/解密端口与上下文 |
 | `chat/RoomId.ts` | 房间 ID 生成与校验 |
@@ -162,7 +162,7 @@ interface ChatRoom {
 - `createPrivateRoom(id, password?)`：`kind: 'private'`，策略中声明 `maxParticipants: 2`。
 - `createGroupRoom(id, policy?)`：`kind: 'group'`，可设置人数上限与保留策略。
 - `Participant.displayName` 默认由会话级随机客户端 ID 通过 `createDefaultDisplayName` 生成 4 位字符（字符集排除易混淆的 `I/O/0/1`）。用户可在首页修改自己的名字（`normalizeDisplayName` 校验：去首尾空白、非空、最长 64 字符）。组合根把随机客户端 ID 与显示名保存在 `sessionStorage` 的 `nihil:session-identity:v1`，改名写回同一身份键，同一标签页刷新复用最新名字，关闭标签页清除；P2P 通过独立的 `presence` 动作交换显示名（改名后重新广播），中继通过 WebSocket `join` / `rename` 帧携带显示名，缺失时才用 `createDefaultDisplayName(id)` 兜底。改名同时更新自身 `Participant.displayName`、传输层与后续消息载荷的 `sender.displayName`；本端追加“你已将名字改为 XXXX”系统通知，对端按 participant id 识别已宣布成员实时改名，只替换已宣布名字并追加“旧名字 改名为 新名字”系统通知，不产生误报的加入/离开通知。
-- `RoomPolicy.maxParticipants` 目前只是策略建模；容量拒绝与第三人处理尚未启用，避免影响现有连接与刷新行为。后续在传输层映射到 Trystero 的 `maxUsers`，并配合 `room-full` 错误与成员事件处理。
+- `RoomPolicy.maxParticipants` 由房间配置的 `maxParticipants`（2–10，默认 2）在 `ChatSession.connect()` 读取后写入；传输层把它映射到 Trystero 的 `maxUsers`，中继服务端在 `join` 时校验唯一 clientId 数量，超限返回 `room-full`；客户端收到 `room-full` 进入错误状态（“房间人数已满”）且不再回退。
 - `RoomPolicy.retention` 作为静态兼容策略由应用层读取：`maxMessages` 限制内存中的最近消息数，`ttlMs` 为消息写入 `expiresAt` 并在追加时清理过期消息。当前房间默认不设置，由 `RoomSettings` 提供房间内同步的动态设置。
 - `ChatRoom.password` 在首页创建房间时设置；设置后会作为 Trystero 房间密码参与发现加密，并作为消息加密密钥的一部分。进入已加密房间时由 `ChatSession` 的密码门控流程校验密码后再创建带密码的 `ChatRoom` 加入。详见“房间密码锁”。
 
@@ -250,7 +250,7 @@ interface MessageCipher {
 #### 房间密码锁
 
 - `RoomLock { salt, verifier }`：用 PBKDF2-SHA256（150,000 次迭代）从 `${roomId}\0${password}` 和随机 16 字节 salt 派生 verifier；salt 与 verifier 都是公开可校验值，不包含明文密码，也不能反推密码。
-- `RoomConfigPort` 定义 `load(roomId)`、`create(roomId, { password?, settings })`、`verifyPassword(roomId, lock, password)`；`RelayRoomConfigClient` 通过 `/api/relay` 的 HTTP 端点存取房间设置与房间锁（`set-room-config`），以哈希后的房间 ID 为键保存在服务端（内存或 Redis，TTL 与中继房间一致 24h）。
+- `RoomConfigPort` 定义 `load(roomId)`、`create(roomId, { password?, settings, maxParticipants? })`、`verifyPassword(roomId, lock, password)`；`RelayRoomConfigClient` 通过 `/api/relay` 的 HTTP 端点存取房间设置与房间锁（`set-room-config`），以哈希后的房间 ID 为键保存在服务端（内存或 Redis，TTL 与中继房间一致 24h）。
 - 房间密码在首页“创建房间”抽屉中设置（选填）；创建者带着内存中的密码直接进入聊天页，密码只保存在 `ChatSession` 内存中的 `ChatRoom.password`，刷新或离开后必须重新输入；不写入 URL、`sessionStorage`、`localStorage` 或日志。
 - 加密房间时，`WebCryptoMessageCipher` 仍按 `${roomId}\0${password}` 派生消息密钥；同时 `ChatRoom.password` 也传给 Trystero 作为房间发现密码，使未输入密码的访客无法在 P2P 中发现该房间。
 - 新访客在 `ChatSession.connect()` 中先调用 `RoomConfigPort.load()` 读取房间配置；存在锁且未提供密码时进入 `locked` 状态，只显示系统提示“该房间已加密，请输入房间密码”，不调用 `transport.join()`，因此不会向其他人宣布加入，也无法收发消息。
@@ -285,7 +285,7 @@ interface ChatState {
 new ChatSession(transport, room, { createId?, now?, leaveGraceMs?, persistDisplayName?, configStore? })
 ```
 
-`ConnectionStatus` 为 `connecting | waiting | connected | locked | error`。`leaveGraceMs` 为同名重新加入时撤销离开通知的窗口，默认 `8000ms`；离开通知本身在成员消失时立即追加，与 UI 隐藏输入区同步。`persistDisplayName` 用于在用户修改显示名时写回组合根持有的会话身份（`sessionStorage`）；`configStore` 为 `RoomConfigPort`，用于读取房间配置与校验密码。
+`ConnectionStatus` 为 `connecting | waiting | connected | locked | error`。`leaveGraceMs` 为同名重新加入时撤销离开通知的窗口，默认 `8000ms`；离开通知本身在成员消失时立即追加，与 UI 隐藏输入区同步。`persistDisplayName` 用于在用户修改显示名时写回组合根持有的会话身份（`sessionStorage`）；`configStore` 为 `RoomConfigPort`，用于读取房间配置（锁、设置与人数上限）与校验密码；`ChatState.maxParticipants` 供房间信息区展示。
 
 职责：
 
@@ -325,7 +325,7 @@ new ChatSession(transport, room, { createId?, now?, leaveGraceMs?, persistDispla
 | `crypto/WebCryptoMessageCipher.ts` | 实现 `MessageCipher`，使用 Web Crypto AES-GCM + HKDF-SHA256 |
 | `crypto/base64url.ts` | 无填充 Base64URL 编解码 |
 | `relay/RelayRoom.ts` | 从原始 `roomId` 派生哈希后的中继房间 ID |
-| `relay/RelayRoomConfigClient.ts` | 实现 `RoomConfigPort`，通过 `/api/relay` HTTP 存取房间设置与房间锁（PBKDF2 生成/校验） |
+| `relay/RelayRoomConfigClient.ts` | 实现 `RoomConfigPort`，通过 `/api/relay` HTTP 存取房间设置、房间锁与人数上限（PBKDF2 生成/校验） |
 | `browser/RoomUrl.ts` | `roomPath` / `readRoomIdFromPath`：解析与生成 `/room/<房间ID>` 路径 |
 | `browser/SessionIdentity.ts` | 在 `sessionStorage` 中加载或创建会话级客户端 ID 与显示名（默认 4 位随机字符，可在设置中自定义）；`updateSessionIdentityDisplayName` 写回同一身份键且保持 `clientId` 不变 |
 
@@ -341,7 +341,7 @@ Trystero 接入细节：
   - 注入 cipher 时，`sendControl` 先用 `encryptControl` 加密为字符串，接收端用 `decryptControl` 解密并校验 `ChatControlMessage`；解密失败上报 `decrypt-failed`。
   - 未注入 cipher 时直接发送/校验 `ChatControlMessage`，仅用于测试或降级排查。
 - 显示名动作：`room.makeAction<{ displayName: string }>('presence')`，加入后广播、对端加入时定向发送、用户改名后重新广播，接收端用 `normalizeDisplayName` 校验后写入成员列表；显示名未到达前该成员暂不进入 `Participant[]`，`2000ms` 后仍未收到则回退到 `createDefaultDisplayName(userId)`。
-- 房间配置：`join(room, handlers)` 接收完整 `ChatRoom`；`room.password` 会传给 Trystero 的 `password`。`policy.maxParticipants` 暂未映射到 `maxUsers`。
+- 房间配置：`join(room, handlers)` 接收完整 `ChatRoom`；`room.password` 会传给 Trystero 的 `password`；`room.policy.maxParticipants` 会传给 Trystero 的 `maxUsers`，超员时对端收到 `room-full` 错误。
 - 参与者：通过 `room.getSelf()` 获取自身 userId，通过 `room.getUsers()` 获取去重后的其他成员；`onPeerJoin` / `onPeerLeave` 时重新同步 `Participant[]`。自身显示名来自组合根注入的会话身份，其他成员显示名来自 `presence` 动作。
 - 生命周期：
   1. `join()` 开始时先 `leave()` 清理旧会话。
@@ -364,9 +364,9 @@ Trystero 接入细节：
 中继协议与服务端：
 
 - 客户端使用 WebSocket 连接同域 `/api/relay`：`join` 注册成员并携带哈希房间 ID、client ID 与显示名；`rename` 更新显示名（服务端校验后复用 `broker.join()` 覆盖该连接记录并广播 `presence`）；`message` 发送密文（房间设置、已读回执与房间锁等控制消息的 `payload` 为 `c.` 前缀加密文，服务端仍按不透明字符串转发）；`heartbeat` 续期；`leave` 主动离开。服务端推送 `presence`、`message` 与 `error` 帧。
-- `GET /api/relay`（无 `room` 参数）为健康检查；`GET /api/relay?room=<哈希房间ID>` 返回 `{ locked, lock?, settings? }` 用于查询房间配置；`POST /api/relay` 接收 `{ action: 'set-room-config', room, settings, lock? }` 保存房间设置与可选房间锁；支持 CORS `*`。
+- `GET /api/relay`（无 `room` 参数）为健康检查；`GET /api/relay?room=<哈希房间ID>` 返回 `{ locked, lock?, settings?, maxParticipants? }` 用于查询房间配置；`POST /api/relay` 接收 `{ action: 'set-room-config', room, settings, lock?, maxParticipants? }` 保存房间设置、可选房间锁与人数上限；支持 CORS `*`。
 - 帧约束：房间 ID 为 16–128 位 Base64URL（客户端已哈希）、client ID 为 8–128 位、显示名不超过 64 字符、密文 payload 不超过 65536 字符、锁的 salt/verifier 为 1–128 位 Base64URL、单帧不超过 96 KiB。
-- 服务端限制：每房间最多 64 个连接、客户端心跳超时 45s、房间 TTL 24h、房间锁 TTL 24h。64 人上限只是资源保护，不等同于 `RoomPolicy.maxParticipants`。
+- 服务端限制：每房间最多 64 个连接、客户端心跳超时 45s、房间 TTL 24h、房间锁/设置/人数上限 TTL 24h。中继 `join` 时按房间 `maxParticipants` 校验唯一 clientId 数量（同一 clientId 重连/改名不占额外名额），超限返回 `error` 帧 `room-full` 并关闭连接；64 人上限只是资源保护，不等同于 `RoomPolicy.maxParticipants`。
 - `apps/web/server/relay.ts` 提供 WebSocket 运行时、Redis Pub/Sub 与内存 broker；本地 Vite dev/preview 使用内存 broker；Vercel 生产/预览通过 `REDIS_URL` 连接 Upstash Redis，跨函数实例用 Pub/Sub 广播。未配置 Redis 时健康检查返回 503。
 - 中继只保存哈希后的房间 ID、随机客户端 ID、显示名（默认 4 位，可在设置中自定义）、时间戳、房间锁（salt + verifier）与密文；不保存明文消息、原始房间 ID、密码、密钥或聊天历史。客户端使用 `sessionStorage` 中同一会话的客户端 ID 与显示名，刷新后同一客户端 ID 直接覆盖旧记录，避免中继残留重复成员。
 
@@ -464,7 +464,7 @@ function createSession(roomId) {
   → loadOrCreateSessionIdentity()：sessionStorage 读取 nihil:session-identity:v1，缺失时生成随机 clientId 与 4 位显示名
   → 首页 HomePage：显示名字、两列入口网格“创建房间”“加入房间”
   → 点击“创建房间”：打开抽屉设置密码（选填）、阅后即焚（5/10/15/20/100 秒）、显示消息数量（3/5/10/20/100 条）
-      → 点击“创建”：createRoomId() 生成 12 字节随机 ID → POST /api/relay set-room-config 保存设置与可选锁
+      → 点击“创建”：createRoomId() 生成 12 字节随机 ID → POST /api/relay set-room-config 保存设置、可选锁与人数上限（2–10，默认 2）
       → 将密码暂存内存 pendingPasswords → history.pushState('/room/<房间ID>') 进入聊天页
   → 点击“加入房间”：打开抽屉输入房间 ID 或 /room/<ID> 链接 → 合法则进入 /room/<房间ID>
   → 浏览器直接打开 /room/<房间ID>（刷新或分享链接）
@@ -476,7 +476,7 @@ function createSession(roomId) {
       → 无锁或已带密码：调用 FallbackChatTransport.join(room, handlers)
   → FallbackChatTransport.join(room, handlers)
       → 先只调用 TrysteroChatTransport.join()
-      → Trystero: joinRoom({ appId, identity: 'none', password, relayConfig }, room.id)，订阅事件并 await room.ready，广播 presence
+      → Trystero: joinRoom({ appId, identity: 'none', password, maxUsers: room.policy.maxParticipants, relayConfig }, room.id)，订阅事件并 await room.ready，广播 presence
       → P2P 加入成功即返回；若出现对端则保持纯 P2P，不请求中继
       → 若 P2P 失败/报错或 5000ms 后仍无对端：懒加载 RelayChatTransport.join()
   → ChatSession 状态：connecting → waiting（无对端）
@@ -579,13 +579,13 @@ Trystero room.ready 成功，但信令不可用或 P2P 未建立
 ```text
 首页 → 创建房间 → 选择阅后即焚（5/10/15/20/100 秒）与显示消息数量（3/5/10/20/100 条）→ 点击创建
   → createRoomId() 生成房间 ID
-  → RelayRoomConfigClient.create(roomId, { password?, settings })
+  → RelayRoomConfigClient.create(roomId, { password?, settings, maxParticipants })
       → 有密码时 PBKDF2 生成 salt + verifier
-      → POST /api/relay { action: 'set-room-config', room: hash(roomId), settings, lock? }
+      → POST /api/relay { action: 'set-room-config', room: hash(roomId), settings, lock?, maxParticipants }
   → 跳转 /room/<房间ID>
   → ChatSession.connect() → configStore.load(roomId)
-      → GET /api/relay?room=hash(roomId) 返回 { locked, lock?, settings? }
-      → 应用读取到的 settings（burnAfterReadMs / maxMessages）
+      → GET /api/relay?room=hash(roomId) 返回 { locked, lock?, settings?, maxParticipants? }
+      → 应用读取到的 settings（burnAfterReadMs / maxMessages）与 maxParticipants（写入 room.policy 后加入传输）
   → 之后的消息按 settings 计时与裁剪（见 5.7）
 
 `room-settings` 控制消息与 `ChatSession.updateSettings()` 仍保留（加密控制通道），用于后续扩展；
@@ -646,7 +646,7 @@ Trystero room.ready 成功，但信令不可用或 P2P 未建立
 | 功能 | 现有扩展点 | 后续落点 |
 | --- | --- | --- |
 | 只保留最近 N 条 / 阅后即焚 N 秒 / 已读回执（已实现） | `RoomSettings`、`RoomControl`、`ChatMessage.expiresAt`、`MessageDeliveryStatus`、`ChatSession.append()` / `updateSettings()` / `applyReadReceipt()` / `markMessagesRead()`、`ChatTransport.sendControl` / `onControl`、`useReadReceipts` | 已由 `ChatSession` 在已读后计时并移除过期消息、按 `maxMessages` 裁剪，通过加密 `room-settings` 与 `read-receipt` 控制消息同步（含后加入成员）；UI 仅在页面可见、聚焦且消息实际可见时回执，并只在最后一条消息上以单/双对钩展示；`RoomPolicy.retention` 保留为静态兼容策略 |
-| 房间人数 / 私聊最多 2 人 / 第三人处理 | `RoomPolicy.maxParticipants`、`Participant[]`、`ChatErrorCode 'room-full'`、`onParticipantsChange` | 传输层把 `maxParticipants` 映射到 Trystero `maxUsers`；处理 `room-full`；必要时清空消息并关闭会话；UI 只通过 `participants` 展示成员 |
+| 房间人数限制（已实现） | `RoomPolicy.maxParticipants`、`RoomConfig.maxParticipants`、`ChatErrorCode 'room-full'`、`onParticipantsChange` | 已实现：创建房间抽屉提供 2–10 人 step 滑块（默认 2）并持久化；P2P 映射 Trystero `maxUsers`，中继服务端按唯一 clientId 数量校验并返回 `room-full`；客户端显示“房间人数已满”且不再回退；同一 clientId 重连/改名不占额外名额 |
 | 私聊 / 群聊 | `RoomKind`、`createPrivateRoom`、`createGroupRoom`、`ChatState.roomKind` | 应用入口根据 URL 或用户选择创建对应 `ChatRoom`；UI 根据 `roomKind` 决定是否展示发送者名称、成员列表等 |
 | 群聊显示发送者名字 | `MessageSender`、`Participant.displayName`、`ChatPayload.sender` | 传输层在载荷中携带发送者显示名；UI 在 `roomKind === 'group'` 时展示 |
 | 系统通知 / 显示名 / 改名（已实现） | `DisplayName.ts`、`MessageKind 'system'`、`author 'system'`、`Participant.displayName`、`ChatTransport.updateDisplayName`、`SessionIdentity` | 已由 `ChatSession` 本地生成加入/离开通知并按显示名去重，`8000ms` 同名重连窗口撤销短暂离开通知；首页可修改显示名，经 `normalizeDisplayName` 校验、写回 `sessionStorage` 身份键并通过 P2P presence / 中继 `rename` 帧同步；本端追加“你已将名字改为 XXXX”，对端追加“旧名字 改名为 新名字”，不产生误报加入/离开；房间设置变化在本地与对端追加设置变更系统通知，后加入成员以 `silent` 同步不追加通知；系统通知与消息移除在 UI 侧使用 anime.js 退场动画（含 `prefers-reduced-motion` 直接移除） |

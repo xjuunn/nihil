@@ -1,5 +1,6 @@
 import {
   parseRoomLock,
+  parseRoomMaxParticipants,
   parseRoomSettings,
   type RoomConfigInput,
   type RoomConfigPort,
@@ -43,7 +44,12 @@ export class RelayRoomConfigClient implements RoomConfigPort {
 
     const lock = body.locked === true ? parseRoomLock(body.lock) : null
     const settings = parseRoomSettings(body.settings) ?? {}
-    return { lock, settings }
+    const maxParticipants = parseRoomMaxParticipants(body.maxParticipants) ?? undefined
+    return {
+      lock,
+      settings,
+      ...(maxParticipants !== undefined ? { maxParticipants } : {}),
+    }
   }
 
   async create(roomId: string, input: RoomConfigInput): Promise<RoomConfigSnapshot> {
@@ -53,6 +59,7 @@ export class RelayRoomConfigClient implements RoomConfigPort {
 
     const password = input.password?.trim()
     const lock = password ? await createLock(roomId, password) : null
+    const maxParticipants = parseRoomMaxParticipants(input.maxParticipants) ?? undefined
 
     const response = await this.fetcher(this.endpoint, {
       method: 'POST',
@@ -62,11 +69,16 @@ export class RelayRoomConfigClient implements RoomConfigPort {
         room,
         settings,
         ...(lock ? { lock } : {}),
+        ...(maxParticipants !== undefined ? { maxParticipants } : {}),
       }),
     })
     if (!response.ok) throw new Error('room config create failed')
 
-    return { lock, settings }
+    return {
+      lock,
+      settings,
+      ...(maxParticipants !== undefined ? { maxParticipants } : {}),
+    }
   }
 
   async verifyPassword(roomId: string, lock: RoomLock, password: string): Promise<boolean> {

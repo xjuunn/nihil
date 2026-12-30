@@ -77,6 +77,9 @@ export class TrysteroChatTransport implements ChatTransport {
         appId: APP_ID,
         identity: 'none',
         password: chatRoom.password,
+        ...(chatRoom.policy.maxParticipants !== undefined
+          ? { maxUsers: chatRoom.policy.maxParticipants }
+          : {}),
         relayConfig: { urls: RELAY_URLS },
       },
       chatRoom.id,
